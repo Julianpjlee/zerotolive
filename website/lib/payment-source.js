@@ -47,7 +47,7 @@ const ECPAY = `import { createHash, timingSafeEqual } from "node:crypto";
 // 官方公開的測試特店與金鑰，任何人都能用來偽造通知，因此不能用在正式收款。
 const PUBLIC_TEST_VALUES = [
   "2000132", "3002599", "3002607", "3365120",
-  "pwFHCqoQZGmho4w6", "spPjZn66i0OhqJsQ", "oyQPlLVKop9xuwxw",
+  "pwFHCqoQZGmho4w6", "spPjZn66i0OhqJsQ", "oyQPlLVKop9xuwxw", "5294y06JbISpM5x9",
 ];
 ${SHARED_SETTINGS}
 const settings = () => ({
@@ -106,8 +106,9 @@ export function readNotification(body) {
   const fields = Object.fromEntries(new URLSearchParams(body));
   if (!isSame(fields.CheckMacValue, checkMacValue(fields))) return null;
   if (fields.MerchantID !== settings().merchantId) return null;
-  // 綠界的簽章不分大小寫，所以欄位名稱也不分大小寫比對。
-  const simulated = Object.entries(fields).some(([name, value]) => name.toLowerCase() === "simulatepaid" && value !== "0");
+  // 綠界的簽章不分大小寫，也不區分欄位界線，所以檢查串接後的文字，避免標記被藏進其他欄位。
+  const text = Object.entries(fields).map(([name, value]) => name + "=" + value).join("&");
+  const simulated = /(^|&)simulatepaid=(?!0(&|$))/i.test(text);
   return {
     orderNo: fields.MerchantTradeNo,
     amount: toAmount(fields.TradeAmt),
@@ -249,12 +250,9 @@ export async function startCheckout(session, productId) {
   const product = findProduct(productId);
   if (!product || product.hidden) throw new Error("沒有這個商品");
   if (!Number.isSafeInteger(product.amount) || product.amount < 1) throw new Error("商品金額必須是正整數");
-  if (!product.days && (await hasPurchased(session, productId))) return { error: "你已經購買過，不需要再付款" };
-  // 避免有人不斷建立訂單，把資料庫塞滿。
-  const { items } = await guard(Order, session).listPage({ filter: { status: "pending" }, limit: MAX_PENDING_PER_HOUR });
-  if (items.length === MAX_PENDING_PER_HOUR && Date.now() - items.at(-1).createdAt.getTime() < HOUR) {
-    return { error: "付款嘗試次數過多，請一小時後再試" };
-  }
+  const orders = guard(Order, session);
+  const owned = await orders.list({ filter: { productId, status: "paid", live: isLive() }, limit: 100 });
+  if (owned.some(({ days }) => !days)) return { error: "你已經購買過，不需要再付款" };
   const orderNo = randomBytes(10).toString("hex");
   const checkout = createCheckout({
     orderNo,
@@ -262,13 +260,20 @@ export async function startCheckout(session, productId) {
     itemName: product.name,
     email: session.user.email ?? undefined,
   });
-  await guard(Order, session).create({
+  const { _id } = await orders.create({
     orderNo,
     productId,
     days: product.days ?? null,
     amount: product.amount,
     live: isLive(),
   });
+
+  // 避免有人不斷建立訂單，把資料庫塞滿。先新增再檢查，同時送出很多次也擋得住。
+  const { items } = await orders.listPage({ filter: { status: "pending" }, limit: MAX_PENDING_PER_HOUR + 1 });
+  if (items.length > MAX_PENDING_PER_HOUR && Date.now() - items.at(-1).createdAt.getTime() < HOUR) {
+    await orders.remove(_id);
+    return { error: "付款嘗試次數過多，請一小時後再試" };
+  }
   return { checkout };
 }
 
@@ -454,6 +459,14 @@ describe("綠界簽章", () => {
     assert.equal(payment.readNotification(notify({ orderNo: "a1", amount: 100, SimulatePaid: "1" })).paid, false);
     const renamed = notify({ orderNo: "a1", amount: 100, SimulatePaid: "1" }).replace("SimulatePaid", "simulatepaid");
     assert.notEqual(payment.readNotification(renamed)?.paid, true);
+    const signed = new URLSearchParams(notify({ orderNo: "a1", amount: 100, SimulatePaid: "1" }));
+    signed.delete("SimulatePaid");
+    signed.set("RtnMsg", signed.get("RtnMsg") + "&SimulatePaid=1");
+    assert.notEqual(payment.readNotification(signed.toString())?.paid, true);
+    for (const key of ["pwFHCqoQZGmho4w6", "spPjZn66i0OhqJsQ", "oyQPlLVKop9xuwxw", "5294y06JbISpM5x9"]) {
+      process.env.ECPAY_HASH_KEY = key;
+      assert.equal(payment.isPaymentEnabled(), false);
+    }
   });
 });
 `;
@@ -649,6 +662,9 @@ describe("訂單", { skip: !databaseUri && "沒有設定 TEST_MONGODB_URI" }, ()
       assert.equal(await hasPurchased(buyer, "paymentTest"), false);
       await pay(40);
       assert.equal(await hasPurchased(buyer, "paymentTest"), true);
+      // 月費還沒到期的人，可以改買買斷版。
+      PRODUCTS.paymentTest.days = undefined;
+      assert.ok((await startCheckout(buyer, "paymentTest")).checkout);
     } finally {
       delete PRODUCTS.paymentTest;
     }
@@ -657,6 +673,9 @@ describe("訂單", { skip: !databaseUri && "沒有設定 TEST_MONGODB_URI" }, ()
     for (let i = 0; i < 20; i++) assert.ok((await startCheckout(buyer, productId)).checkout);
     assert.match((await startCheckout(buyer, productId)).error, /次數過多/);
     assert.equal((await orders()).length, 20);
+    await clear();
+    await Promise.all(Array.from({ length: 60 }, () => startCheckout(buyer, productId)));
+    assert.ok((await orders()).length <= 20);
   });
   it("買斷的商品不能重複購買，停售後買過的人仍可使用", async () => {
     PRODUCTS.paymentTest = { name: "測試買斷 1.5", amount: 100 };
@@ -668,6 +687,8 @@ describe("訂單", { skip: !databaseUri && "沒有設定 TEST_MONGODB_URI" }, ()
       PRODUCTS.paymentTest.hidden = true;
       assert.equal(await hasPurchased(buyer, "paymentTest"), true);
       await assert.rejects(startCheckout(other, "paymentTest"), /沒有這個商品/);
+      PRODUCTS.paymentTest = { name: "改成月費", amount: 100, days: 30 };
+      assert.match((await startCheckout(buyer, "paymentTest")).error, /已經購買過/);
     } finally {
       delete PRODUCTS.paymentTest;
     }
