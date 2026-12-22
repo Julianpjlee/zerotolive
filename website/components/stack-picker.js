@@ -64,7 +64,7 @@ function CheckboxTool({ tool, selection, onChange }) {
           id={id}
           checked={selection.has(tool.id)}
           disabled={tool.locked}
-          onCheckedChange={() => onChange(toggle(selection, tool.id))}
+          onCheckedChange={() => onChange(toggle(selection, tool.id), tool.id)}
         />
       }
     />
@@ -82,7 +82,7 @@ function RadioTools({ category, tools, selection, onChange }) {
       aria-label={category}
       value={value}
       onValueChange={(next) =>
-        onChange(next === NONE ? clearGroup(selection, group) : toggle(selection, next))
+        next === NONE ? onChange(clearGroup(selection, group)) : onChange(toggle(selection, next), next)
       }
       className="gap-0"
     >
@@ -106,7 +106,7 @@ function RadioTools({ category, tools, selection, onChange }) {
   );
 }
 
-function ToolSection({ title, hint, groups, selection, onChange }) {
+function ToolSection({ title, hint, groups, selection, notice, onChange }) {
   return (
     <section>
       <h2 className="text-lg font-semibold">{title}</h2>
@@ -123,6 +123,9 @@ function ToolSection({ title, hint, groups, selection, onChange }) {
             ) : (
               tools.map((tool) => <CheckboxTool key={tool.id} {...{ tool, selection, onChange }} />)
             )}
+            <p role="status" className="text-sm">
+              {tools.some((tool) => tool.id === notice.id) && notice.text}
+            </p>
           </div>
         ))}
       </div>
@@ -130,7 +133,7 @@ function ToolSection({ title, hint, groups, selection, onChange }) {
   );
 }
 
-export function ZeroToLiveer({ selection, onChange }) {
+export function StackPicker({ selection, notice, onChange }) {
   const activePreset = matchingPreset(selection)?.id;
 
   return (
@@ -156,13 +159,13 @@ export function ZeroToLiveer({ selection, onChange }) {
         title="核心工具 Must-Have"
         hint="預設全選。小工具用不到的資料庫、登入與寄信可以取消。"
         groups={MUST_HAVE}
-        {...{ selection, onChange }}
+        {...{ selection, notice, onChange }}
       />
       <ToolSection
         title="加選功能 Nice-to-Have"
         hint="需要時再勾選，不確定就先不要選。"
         groups={NICE_TO_HAVE}
-        {...{ selection, onChange }}
+        {...{ selection, notice, onChange }}
       />
     </div>
   );

@@ -6,8 +6,7 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { agentPrompt, llmsTxt, presetSelection } from "../lib/generate.js";
-import { PRESETS } from "../lib/stack-config.js";
+import { agentPrompt, AI_PRESETS, aiFiles, llmsTxt, presetSelection } from "../lib/generate.js";
 
 const OUT = "out";
 const INLINE_DIR = "_next/static/inline";
@@ -55,10 +54,11 @@ for (const page of pages) {
   writeFileSync(join(OUT, page), result);
 }
 
-mkdirSync(join(OUT, "ai"), { recursive: true });
+mkdirSync(join(OUT, "ai", "files"), { recursive: true });
 writeFileSync(join(OUT, "llms.txt"), llmsTxt());
-for (const preset of PRESETS) {
+for (const preset of AI_PRESETS) {
   writeFileSync(join(OUT, "ai", `${preset.id}.txt`), agentPrompt(presetSelection(preset)));
 }
+for (const [name, source] of aiFiles()) writeFileSync(join(OUT, "ai", "files", name), source);
 
-console.log(`✓ 已處理 ${pages.length} 個頁面，並產生 llms.txt 與 ${PRESETS.length} 份 AI 說明`);
+console.log(`✓ 已處理 ${pages.length} 個頁面，並產生 llms.txt 與 ${AI_PRESETS.length} 份 AI 說明`);
