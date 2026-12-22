@@ -683,18 +683,18 @@ export const TEXT = {
   ],
 
   agentSteps: {
-    prepare: `先問使用者想做什麼網站、給誰用、需要哪些主要頁面，並確認專案名稱與存放位置。接著用三句話內說明你要做什麼，並列出將安裝的套件。檢查 Node.js 為 ${NODE_VERSION} 以上，且目標資料夾不存在。`,
+    prepare: `先問使用者想做什麼網站、給誰用、需要哪些主要頁面，並確認專案名稱與存放位置。接著用三句話內說明你要做什麼，並列出將安裝的套件。檢查 Node.js 為 ${NODE_VERSION} 以上，且目標資料夾不存在。如果目前資料夾就是先前用這份說明建立的專案，先檢查已完成哪些步驟，從中斷處繼續，不要重新安裝。`,
     install:
-      "逐行執行「安裝指令」，把 `my-app` 換成使用者的專案名稱。只有 `ERESOLVE overriding peer dependency` 之類的警告，以及 `SKILLS_AUDIT_SKIPPED`（這次沒有取得 Skill 的安全評估，要告訴使用者）可以忽略；指令以錯誤結束時就停下來說明原因，不要加上 `--force`。",
+      "逐行執行「安裝指令」，把 `my-app` 換成使用者的專案名稱。只有 `ERESOLVE overriding peer dependency` 之類的警告可以忽略；指令以錯誤結束時就停下來說明原因，不要加上 `--force`。",
     template:
       "先閱讀專案內的 `AGENTS.md`。範本已內建登入、權限層、寄信與安全標頭，不要重寫或放寬這些部分。",
     base: "調整新專案的基本設定：用附上的 `next.config.mjs` 取代原檔（保留 Tailwind 設定、加上安全標頭，並移除 `cacheComponents` 與 `partialPrefetching`，否則讀取登入狀態的頁面會建置失敗）；在 `.gitignore` 的 `.env*` 後面加一行 `!.env.example`。",
     font: "修正字型：shadcn 安裝後，`app/globals.css` 的 `--font-sans` 會指向自己，畫面變成 Times New Roman。改成 `--font-sans: var(--font-geist-sans), \"PingFang TC\", \"Noto Sans TC\", \"Microsoft JhengHei\", sans-serif;`，並確認 `app/layout.js` 的字型變數名稱是 `--font-geist-sans`。",
     daisyui:
       "設定 daisyUI：在 `app/globals.css` 的 `@import \"tailwindcss\";` 下一行加上 `@plugin \"daisyui\";`，並移除預設的 `:root` 顏色、深色模式區塊與 `body` 的顏色和字型。`@theme inline` 只保留一行 `--font-sans: system-ui, \"PingFang TC\", \"Noto Sans TC\", \"Microsoft JhengHei\", sans-serif;`，並移除 `app/layout.js` 的 Geist 字型。",
-    attached: "依「附加檔案」建立同路徑的檔案，內容逐字照抄，不要自行改寫或省略。",
+    attached: "依「附加檔案」建立同路徑的檔案。除非後面的步驟另有說明，內容逐字照抄，不要自行改寫或省略。",
     authUi:
-      "上一步的 `components/` 檔案是唯一的例外：這個專案沒有 shadcn/ui，`@/components/ui/*` 並不存在。把 `Button`、`Input`、`Label`、`Card` 換成目前的 UI 寫法，`text-muted-foreground` 與 `text-destructive` 換成對應的顏色（daisyUI 是 `text-base-content/70` 與 `text-error`），並保留所有欄位、`method=\"post\"`、錯誤訊息與流程。",
+      "上一步的 `components/` 檔案需要調整：這個專案沒有 shadcn/ui，`@/components/ui/*` 並不存在。把 `Button`、`Input`、`Label`、`Card` 換成目前的 UI 寫法，`text-muted-foreground` 與 `text-destructive` 換成對應的顏色（daisyUI 是 `text-base-content/70` 與 `text-error`），並保留所有欄位、`method=\"post\"`、錯誤訊息與流程。",
     noEmail:
       "沒有寄信服務，只能用 Google 登入：登入與註冊頁只保留 Google 按鈕與錯誤訊息，移除信箱表單、忘記密碼與重設密碼頁，並刪除 `tests/auth.e2e.js`。",
     nextAuth:
@@ -717,7 +717,7 @@ export const TEXT = {
       "請使用者依「部署清單」建立資料庫，並填好 `.env.local` 的 `MONGODB_URI`。還沒填好時可以繼續開發與建置，但需要資料庫的功能都不能用，只能檢查其他頁面；完成後要告訴使用者哪些功能還沒測試。",
     integrate: "依使用者需要的功能接好選用工具，每完成一項就執行 `npm run build`。這次用不到的工具先不要接，並告訴使用者。沒有密鑰時也必須能建置。",
     stitchFiles:
-      "整理剛安裝的 Stitch Skill：打開 `.agents/skills/stitch-*/SKILL.md` 與 `.claude/skills/stitch-*/SKILL.md`，刪除檔案開頭的 `allowed-tools` 整段設定，否則使用 Skill 時可能不經確認就執行指令。接著在 `.gitignore` 加一行 `/.stitch/`，避免設計稿被提交或混進網站樣式。Skill 檔案與 `skills-lock.json` 可以提交。",
+      "整理剛安裝的 Stitch Skill。安裝時若出現 `SKILLS_AUDIT_SKIPPED`，代表這次沒有取得安全評估，告訴使用者後可以繼續。打開 `.agents/skills/stitch-*/SKILL.md` 與 `.claude/skills/stitch-*/SKILL.md`，刪除檔案開頭的 `allowed-tools` 整段設定，否則使用 Skill 時可能不經確認就執行指令。接著在 `.gitignore` 加一行 `/.stitch/`，避免設計稿被提交或混進網站樣式。Skill 檔案與 `skills-lock.json` 可以提交。",
     stitch:
       "先問使用者是否已在 AI 工具連接 Stitch。找不到 Skill 時，直接讀取 `.agents/skills/stitch-generate-design/SKILL.md`。已連接時，用安裝好的 Stitch skill 為主要頁面產生設計稿，給使用者看過再動工。還沒連接時，請使用者依「部署清單」自行設定，並先說明目前做到第幾步：重新啟動後要在專案資料夾開啟工具，接續同一個對話，或重新貼上這份說明。使用者想略過就直接進行下一步，不要卡住。",
     product:

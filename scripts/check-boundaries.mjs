@@ -7,10 +7,15 @@ import { isSynced, TARGET } from "./sync-guard.mjs";
 const root = fileURLToPath(new URL("..", import.meta.url));
 const SKIP = new Set(["node_modules", ".next", "out", ".git"]);
 // 檢查所有看起來像路徑的字串，不管用哪一種寫法引用；url() 可以不加引號，另外處理。
-const PATHS = [/["'`](\.{1,2}|(?:\.{1,2}|@)\/[^"'`\n]*)["'`]/g, /\burl\(\s*((?:\.{1,2}|@)\/[^)"'\s]+)/g];
+const PATHS = [
+  /["'`]((?:\.{1,2}|@)\/[^"'`\n]*)["'`]/g,
+  /(?:\b(?:from|import|require|URL)\s*\(?\s*|"baseUrl":\s*)["'`](\.\.)["'`]/g,
+  /\burl\(\s*((?:\.{1,2}|@)\/[^)"'\s]+)/g,
+];
 // join(root, "..") 或 `${root}/../` 這類分段寫法。這是防呆檢查，不能阻擋刻意組出來的路徑。
-const PARENT_SEGMENT = /\b(join|resolve)\(.*["'`]\.\.["'`]|[^."'`\s]\/\.\.\/|["'`]\/\.\.\//;
-const names = (folder) => new RegExp(`["'\`/]${folder}/|\\b(join|resolve)\\(.*["'\`]${folder}["'\`]`);
+const CALL = String.raw`(?<![.\w])(?:path\.)?(?:join|resolve)\([^;]*?`;
+const PARENT_SEGMENT = new RegExp(CALL + /["'`]\.\.["'`]|[^."'`\s]\/\.\.\/|["'`]\/\.\.\//.source);
+const names = (folder) => new RegExp(`["'\`/]${folder}/|${CALL}["'\`]${folder}["'\`]`);
 const errors = [];
 
 function* walk(directory) {
@@ -28,6 +33,8 @@ for (const name of ["website", "template"]) {
   for (const file of ["package.json", "package-lock.json", "README.md", "AGENTS.md"]) {
     if (!existsSync(join(base, file))) errors.push(`${name}/ 缺少自己的 ${file}`);
   }
+
+  if (!existsSync(join(base, "package.json"))) continue;
 
   const { scripts, dependencies, devDependencies, optionalDependencies, peerDependencies } = JSON.parse(
     readFileSync(join(base, "package.json"), "utf8"),

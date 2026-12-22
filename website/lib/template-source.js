@@ -599,6 +599,8 @@ import { isEmailEnabled, sendEmail } from "./email";
 
 const NAME_MAX = 80;
 const LINK_MINUTES = 60;
+// 同一個帳號最多同時有幾個有效連結；超過就不再寄信，避免有人用這個網站大量寄信給別人。
+const MAX_LINKS = 5;
 const SIGN_UP_FIELDS = ["name", "email", "password"];
 
 const https = (host) => (host ? \`https://\${host}\` : undefined);
@@ -698,6 +700,17 @@ const beforeAuth = createAuthMiddleware(async (ctx) => {
   };
 });
 
+const linksOf = (userId) => [
+  { field: "value", value: userId },
+  { field: "identifier", operator: "starts_with", value: "reset-password:" },
+];
+
+const countLinks = (adapter, userId) =>
+  adapter.count({
+    model: "verification",
+    where: [...linksOf(userId), { field: "expiresAt", operator: "gt", value: new Date() }],
+  });
+
 const afterAuth = createAuthMiddleware(async (ctx) => {
   if (ctx.path === "/reset-password") return applySignUpName(ctx);
   if (ctx.path !== "/sign-up/email") return;
@@ -717,6 +730,9 @@ const afterAuth = createAuthMiddleware(async (ctx) => {
     console.error("註冊後找不到帳號");
     throw new APIError("INTERNAL_SERVER_ERROR", { code: "SIGN_UP_FAILED", message: "Failed to sign up" });
   }
+  // 信箱裡已經有還能用的連結，所以照常回報成功即可。
+  if ((await countLinks(ctx.context.adapter, found.user.id)) >= MAX_LINKS) return Response.json({ status: true });
+
   const token = randomBytes(24).toString("base64url");
   const expiresAt = new Date(Date.now() + LINK_MINUTES * 60_000);
   await internalAdapter.createVerificationValue({
@@ -727,7 +743,7 @@ const afterAuth = createAuthMiddleware(async (ctx) => {
   if (!found.user.emailVerified) {
     await internalAdapter.createVerificationValue({
       identifier: \`sign-up-name:\${token}\`,
-      value: JSON.stringify({ id: found.user.id, name: ctx.context.signUpName }),
+      value: \`\${found.user.id}:\${ctx.context.signUpName}\`,
       expiresAt,
     });
   }
@@ -755,10 +771,10 @@ const afterAuth = createAuthMiddleware(async (ctx) => {
 async function applySignUpName(ctx) {
   const { returned, internalAdapter } = ctx.context;
   if (returned instanceof Error) return;
-  const saved = await internalAdapter.consumeVerificationValue(\`sign-up-name:\${ctx.body.token}\`);
+  const saved = await internalAdapter.consumeVerificationValue(\`sign-up-name:\${ctx.body.token || ctx.query?.token}\`);
   if (!saved) return;
-  const { id, name } = JSON.parse(saved.value);
-  await internalAdapter.updateUser(id, { name });
+  const [id] = saved.value.split(":", 1);
+  await internalAdapter.updateUser(id, { name: saved.value.slice(id.length + 1) });
 }
 
 async function createAuth() {
@@ -794,29 +810,41 @@ async function createAuth() {
       resetPasswordTokenExpiresIn: LINK_MINUTES * 60,
       // 只有已註冊的信箱才會寄信，所以放到回應之後，減少回應時間的差異。
       sendResetPassword: async ({ user, url, token }) => {
-        after(() =>
-          sendEmail({
-            to: user.email,
-            subject: "重設密碼",
-            text: [
-              "點以下連結重設密碼：",
-              passwordLink(new URL(url).origin, token),
-              \`連結 \${LINK_MINUTES} 分鐘內有效。不是你本人申請的話，請忽略這封信。\`,
-            ].join("\\n\\n"),
-          }).catch((error) => console.error("重設密碼信寄送失敗", error)),
-        );
+        after(async () => {
+          try {
+            const { adapter } = await auth.$context;
+            // 這次的連結已經建立，所以要超過上限才停止寄信。
+            if ((await countLinks(adapter, user.id)) > MAX_LINKS) return;
+            await sendEmail({
+              to: user.email,
+              subject: "重設密碼",
+              text: [
+                "點以下連結重設密碼：",
+                passwordLink(new URL(url).origin, token),
+                \`連結 \${LINK_MINUTES} 分鐘內有效。不是你本人申請的話，請忽略這封信。\`,
+              ].join("\\n\\n"),
+            });
+          } catch (error) {
+            console.error("重設密碼信寄送失敗", error);
+          }
+        });
       },
       // 能打開信中連結，就證明信箱是本人的；同時讓其他還沒用過的連結失效。
       onPasswordReset: async ({ user }) => {
         const { internalAdapter, adapter } = await auth.$context;
+        await adapter.deleteMany({ model: "verification", where: linksOf(user.id) });
+        if (!user.emailVerified) {
+          await internalAdapter.updateUser(user.id, { emailVerified: true });
+          return;
+        }
+        // 帳號早已啟用（例如用過 Google 登入），就不再採用註冊信裡的名稱。
         await adapter.deleteMany({
           model: "verification",
           where: [
-            { field: "value", value: user.id },
-            { field: "identifier", operator: "starts_with", value: "reset-password:" },
+            { field: "value", operator: "starts_with", value: \`\${user.id}:\` },
+            { field: "identifier", operator: "starts_with", value: "sign-up-name:" },
           ],
         });
-        if (!user.emailVerified) await internalAdapter.updateUser(user.id, { emailVerified: true });
       },
     },
     account: {
@@ -1379,6 +1407,19 @@ describe("登入流程", () => {
     assert.equal(user.name, email.split("@")[0]);
   });
 
+  it("同一個信箱最多寄出 5 個有效連結，回應不變", async () => {
+    const email = address("bomb");
+    for (let count = 0; count < 7; count += 1) {
+      const response = await post("/sign-up/email", { name: "測試", email, password: "" });
+      assert.deepEqual([response.status, await response.text()], [200, '{"status":true}']);
+    }
+    assert.equal((await post("/request-password-reset", { email, redirectTo: "/reset-password" })).status, 200);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    assert.equal(tokens(email).length, 5);
+    const reset = await post("/reset-password", { newPassword: "owner-pass-1", token: tokens(email)[0] });
+    assert.equal(reset.status, 200);
+  });
+
   it("同時送出多次註冊，回應也相同", async () => {
     const send = async () => {
       const response = await post("/sign-up/email", { name: "測試", email: address("race"), password: "" });
@@ -1427,7 +1468,7 @@ import { Resend } from "resend";
 
 const isProduction = () => process.env.NODE_ENV === "production";
 
-// 正式模式一定要設定寄信，否則註冊頁會停用並說明原因。
+// 正式模式一定要設定寄信，否則 sendEmail() 會拋錯，註冊頁也會停用。
 export const isEmailEnabled = () =>
   !isProduction() || Boolean(process.env.RESEND_API_KEY && process.env.EMAIL_FROM);
 

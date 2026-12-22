@@ -109,6 +109,19 @@ describe("登入流程", () => {
     assert.equal(user.name, email.split("@")[0]);
   });
 
+  it("同一個信箱最多寄出 5 個有效連結，回應不變", async () => {
+    const email = address("bomb");
+    for (let count = 0; count < 7; count += 1) {
+      const response = await post("/sign-up/email", { name: "測試", email, password: "" });
+      assert.deepEqual([response.status, await response.text()], [200, '{"status":true}']);
+    }
+    assert.equal((await post("/request-password-reset", { email, redirectTo: "/reset-password" })).status, 200);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    assert.equal(tokens(email).length, 5);
+    const reset = await post("/reset-password", { newPassword: "owner-pass-1", token: tokens(email)[0] });
+    assert.equal(reset.status, 200);
+  });
+
   it("同時送出多次註冊，回應也相同", async () => {
     const send = async () => {
       const response = await post("/sign-up/email", { name: "測試", email: address("race"), password: "" });

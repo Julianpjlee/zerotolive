@@ -144,7 +144,7 @@ describe("產出內容", () => {
     assert.doesNotMatch(gen.agentPrompt(simple), /dashboard|MONGODB_URI/);
     assert.match(gen.envExample(nextauth), /^NEXTAUTH_URL=http:\/\/localhost:3000$/m);
     const step = gen.agentPrompt(daisy);
-    assert.ok(step.indexOf("設定 daisyUI") < step.indexOf("唯一的例外"));
+    assert.ok(step.indexOf("設定 daisyUI") < step.indexOf("檔案需要調整"));
   });
   it("Stitch Skill 預設不勾選，固定版本，而且金鑰不進專案", () => {
     for (const preset of gen.AI_PRESETS) assert.ok(!preset.tools.includes("stitch-skill"));

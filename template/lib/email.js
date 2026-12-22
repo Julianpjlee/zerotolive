@@ -3,7 +3,7 @@ import { Resend } from "resend";
 
 const isProduction = () => process.env.NODE_ENV === "production";
 
-// 正式模式一定要設定寄信，否則註冊頁會停用並說明原因。
+// 正式模式一定要設定寄信，否則 sendEmail() 會拋錯，註冊頁也會停用。
 export const isEmailEnabled = () =>
   !isProduction() || Boolean(process.env.RESEND_API_KEY && process.env.EMAIL_FROM);
 

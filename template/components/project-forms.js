@@ -6,15 +6,20 @@ import { createProject, deleteProject } from "@/app/dashboard/actions";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
-async function submitProject(previous, formData) {
+// 斷線時在原處顯示訊息，不要讓整頁變成錯誤頁。
+async function send(action, fallback = {}) {
   try {
-    return await createProject(previous, formData);
+    return await action();
   } catch (error) {
     // 導向登入頁也是用例外實作，要交還給 Next.js 處理。
     unstable_rethrow(error);
-    return { error: "無法連線，請稍後再試", name: formData.get("name") };
+    return { ...fallback, error: "無法連線，請稍後再試" };
   }
 }
+
+const submitProject = (previous, formData) =>
+  send(() => createProject(previous, formData), { name: formData.get("name") });
+const submitDelete = (_previous, formData) => send(() => deleteProject(formData));
 
 export function CreateProjectForm() {
   const [state, action, pending] = useActionState(submitProject, {});
@@ -37,14 +42,21 @@ export function CreateProjectForm() {
 }
 
 export function DeleteProjectButton({ id, name }) {
+  const [state, action, pending] = useActionState(submitDelete, {});
+
   function confirmDelete(event) {
     if (!window.confirm(`確定要刪除「${name}」嗎？刪除後無法復原。`)) event.preventDefault();
   }
 
   return (
-    <form action={deleteProject} onSubmit={confirmDelete}>
+    <form action={action} onSubmit={confirmDelete} className="flex shrink-0 items-center gap-2">
       <input type="hidden" name="id" value={id} />
-      <Button type="submit" variant="ghost" size="sm" aria-label={`刪除 ${name}`}>
+      {state?.error && (
+        <span role="alert" className="text-xs text-destructive">
+          {state.error}
+        </span>
+      )}
+      <Button type="submit" variant="ghost" size="sm" disabled={pending} aria-label={`刪除 ${name}`}>
         刪除
       </Button>
     </form>
