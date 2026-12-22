@@ -27,7 +27,7 @@ const Item = defineModel(
 const Private = defineModel("GuardTestPrivate", { name: String });
 const Ticket = defineModel(
   "GuardTestTicket",
-  { code: { type: String, unique: true }, status: { type: String, enum: ["open", "done"], default: "open" }, note: String },
+  { code: { type: String, unique: true }, status: { type: String, enum: ["open", "done"], default: "open" }, price: { type: Number, immutable: true } },
   { verifiedKey: "code" },
 );
 
@@ -143,7 +143,7 @@ describe("第三方通知的更新入口（不需要資料庫）", () => {
       await assert.rejects(updateVerified(Ticket, match, { status: "done" }), GuardError);
     }
     await assert.rejects(updateVerified(Ticket, { code: "a", typo: 1 }, { status: "done" }), GuardError);
-    for (const data of [{ ownerId: "bob" }, { $set: { ownerId: "bob" } }, { status: { $ne: 1 } }]) {
+    for (const data of [{ ownerId: "bob" }, { $set: { ownerId: "bob" } }, { status: { $ne: 1 } }, { code: "b" }, { price: 1 }]) {
       await assert.rejects(updateVerified(Ticket, { code: "a" }, data), GuardError);
     }
   });

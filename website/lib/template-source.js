@@ -368,6 +368,9 @@ export async function updateVerified(Model, match, data) {
   const scope = filterFields(Model, match);
   if (typeof scope[key] !== "string" || !scope[key]) throw new GuardError(\`match 必須包含 \${key}\`);
   const $set = plainFields(data, { allowArray: true });
+  for (const field of Object.keys($set)) {
+    if (field === key || Model.schema.path(field)?.options.immutable) throw new GuardError(\`不可修改 \${field}\`);
+  }
   await connectDb();
   const result = await scopeStorage.run(scope, () => Model.updateOne(scope, { $set }, { runValidators: true }).exec());
   return result.matchedCount === 1;
@@ -402,7 +405,7 @@ const Item = defineModel(
 const Private = defineModel("GuardTestPrivate", { name: String });
 const Ticket = defineModel(
   "GuardTestTicket",
-  { code: { type: String, unique: true }, status: { type: String, enum: ["open", "done"], default: "open" }, note: String },
+  { code: { type: String, unique: true }, status: { type: String, enum: ["open", "done"], default: "open" }, price: { type: Number, immutable: true } },
   { verifiedKey: "code" },
 );
 
@@ -518,7 +521,7 @@ describe("第三方通知的更新入口（不需要資料庫）", () => {
       await assert.rejects(updateVerified(Ticket, match, { status: "done" }), GuardError);
     }
     await assert.rejects(updateVerified(Ticket, { code: "a", typo: 1 }, { status: "done" }), GuardError);
-    for (const data of [{ ownerId: "bob" }, { $set: { ownerId: "bob" } }, { status: { $ne: 1 } }]) {
+    for (const data of [{ ownerId: "bob" }, { $set: { ownerId: "bob" } }, { status: { $ne: 1 } }, { code: "b" }, { price: 1 }]) {
       await assert.rejects(updateVerified(Ticket, { code: "a" }, data), GuardError);
     }
   });

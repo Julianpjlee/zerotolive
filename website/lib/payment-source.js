@@ -2,8 +2,19 @@
 // 簽章做法依官方文件：綠界 https://developers.ecpay.com.tw/2902/ ，藍新為線上交易幕前支付（MPG）技術串接手冊。
 
 const SHARED_SETTINGS = `
+const setting = (name) => (process.env[name] ?? "").trim();
+
 // 沒有明確設定成 live 時，一律連到測試環境，不會真的收款。
-export const isLive = () => process.env.PAYMENT_MODE === "live";
+export const isLive = () => setting("PAYMENT_MODE") === "live";
+
+// 打錯字時停用付款，避免以為已經正式收款。
+const isModeValid = () => ["", "test", "live"].includes(setting("PAYMENT_MODE"));
+
+function warnTestMode() {
+  if (process.env.VERCEL_ENV === "production" && !isLive()) {
+    console.warn("正式網站目前使用測試收款（PAYMENT_MODE 不是 live），不會真的收到錢");
+  }
+}
 
 function siteUrl() {
   const { PAYMENT_SITE_URL, VERCEL_ENV, VERCEL_URL, VERCEL_PROJECT_PRODUCTION_URL } = process.env;
@@ -33,18 +44,22 @@ const toAmount = (value) => (/^[1-9]\\d{0,9}$/.test(String(value)) ? Number(valu
 const ECPAY = `import { createHash, timingSafeEqual } from "node:crypto";
 
 // 綠界全方位金流：建立付款資料，並驗證付款結果通知。
-// 官方公開的測試特店，任何人都知道它的金鑰，因此不能用在正式收款。
-const PUBLIC_TEST_MERCHANTS = ["2000132", "3002599", "3002607", "3365120"];
+// 官方公開的測試特店與金鑰，任何人都能用來偽造通知，因此不能用在正式收款。
+const PUBLIC_TEST_VALUES = [
+  "2000132", "3002599", "3002607", "3365120",
+  "pwFHCqoQZGmho4w6", "spPjZn66i0OhqJsQ", "oyQPlLVKop9xuwxw",
+];
 ${SHARED_SETTINGS}
 const settings = () => ({
-  merchantId: process.env.ECPAY_MERCHANT_ID,
-  hashKey: process.env.ECPAY_HASH_KEY,
-  hashIv: process.env.ECPAY_HASH_IV,
+  merchantId: setting("ECPAY_MERCHANT_ID"),
+  hashKey: setting("ECPAY_HASH_KEY"),
+  hashIv: setting("ECPAY_HASH_IV"),
 });
 
 export function isPaymentEnabled() {
   const { merchantId, hashKey, hashIv } = settings();
-  return Boolean(merchantId && hashKey && hashIv) && !(isLive() && PUBLIC_TEST_MERCHANTS.includes(merchantId));
+  if (!isModeValid() || !merchantId || !hashKey || !hashIv) return false;
+  return !isLive() || ![merchantId, hashKey].some((value) => PUBLIC_TEST_VALUES.includes(value));
 }
 
 // 綠界的編碼規則與 .NET 相同：空白變成 +，~ 與 ' 也要編碼。
@@ -62,6 +77,7 @@ export function checkMacValue(fields, { hashKey, hashIv } = settings()) {
 
 // 回傳付款頁網址與表單欄位，由瀏覽器送出。
 export function createCheckout({ orderNo, amount, itemName }) {
+  warnTestMode();
   const taiwanTime = new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString();
   const fields = {
     MerchantID: settings().merchantId,
@@ -90,11 +106,13 @@ export function readNotification(body) {
   const fields = Object.fromEntries(new URLSearchParams(body));
   if (!isSame(fields.CheckMacValue, checkMacValue(fields))) return null;
   if (fields.MerchantID !== settings().merchantId) return null;
+  // 綠界的簽章不分大小寫，所以欄位名稱也不分大小寫比對。
+  const simulated = Object.entries(fields).some(([name, value]) => name.toLowerCase() === "simulatepaid" && value !== "0");
   return {
     orderNo: fields.MerchantTradeNo,
     amount: toAmount(fields.TradeAmt),
     tradeNo: fields.TradeNo,
-    paid: fields.RtnCode === "1" && !(isLive() && fields.SimulatePaid === "1"),
+    paid: fields.RtnCode === "1" && !(isLive() && simulated),
   };
 }
 
@@ -108,14 +126,14 @@ const NEWEBPAY = `import { createCipheriv, createDecipheriv, createHash, timingS
 const VERSION = "2.0";
 ${SHARED_SETTINGS}
 const settings = () => ({
-  merchantId: process.env.NEWEBPAY_MERCHANT_ID,
-  hashKey: process.env.NEWEBPAY_HASH_KEY,
-  hashIv: process.env.NEWEBPAY_HASH_IV,
+  merchantId: setting("NEWEBPAY_MERCHANT_ID"),
+  hashKey: setting("NEWEBPAY_HASH_KEY"),
+  hashIv: setting("NEWEBPAY_HASH_IV"),
 });
 
 export function isPaymentEnabled() {
   const { merchantId, hashKey, hashIv } = settings();
-  return Boolean(merchantId) && hashKey?.length === 32 && hashIv?.length === 16;
+  return isModeValid() && Boolean(merchantId) && hashKey.length === 32 && hashIv.length === 16;
 }
 
 export function encryptTradeInfo(fields, { hashKey, hashIv } = settings()) {
@@ -139,6 +157,7 @@ export const tradeSha = (tradeInfo, { hashKey, hashIv } = settings()) =>
 
 // 回傳付款頁網址與表單欄位，由瀏覽器送出。
 export function createCheckout({ orderNo, amount, itemName, email = "" }) {
+  warnTestMode();
   const { merchantId } = settings();
   const tradeInfo = encryptTradeInfo({
     MerchantID: merchantId,
@@ -150,6 +169,8 @@ export function createCheckout({ orderNo, amount, itemName, email = "" }) {
     ItemDesc: cleanText(itemName),
     Email: email.length <= 50 ? email : "",
     LoginType: "0",
+    // 付款頁 15 分鐘後失效，避免之後用舊價格付款。
+    TradeLimit: "900",
     CREDIT: "1",
     NotifyURL: siteUrl() + "/api/payment",
     ClientBackURL: siteUrl() + "/dashboard",
@@ -200,6 +221,8 @@ export const Order = defineModel(
   {
     orderNo: { type: String, required: true, unique: true, immutable: true },
     productId: { type: String, required: true, immutable: true },
+    // 購買當時的天數；沒有值代表買斷。之後修改商品不會影響舊訂單。
+    days: { type: Number, min: 1, immutable: true },
     amount: { type: Number, required: true, min: 1, immutable: true },
     live: { type: Boolean, required: true, immutable: true },
     status: { type: String, enum: ["pending", "paid", "refunded"], default: "pending" },
@@ -216,7 +239,9 @@ import { Order } from "./db/models/order.js";
 import { createCheckout, isLive } from "./payment.js";
 import { PRODUCTS } from "./products.js";
 
-const DAY = 24 * 60 * 60 * 1000;
+const HOUR = 60 * 60 * 1000;
+const DAY = 24 * HOUR;
+const MAX_PENDING_PER_HOUR = 20;
 const findProduct = (id) => (typeof id === "string" && Object.hasOwn(PRODUCTS, id) ? PRODUCTS[id] : null);
 
 // 回傳 { checkout } 或 { error }。每次付款都建立新訂單，因為金流不接受重複的訂單編號。
@@ -225,6 +250,11 @@ export async function startCheckout(session, productId) {
   if (!product || product.hidden) throw new Error("沒有這個商品");
   if (!Number.isSafeInteger(product.amount) || product.amount < 1) throw new Error("商品金額必須是正整數");
   if (!product.days && (await hasPurchased(session, productId))) return { error: "你已經購買過，不需要再付款" };
+  // 避免有人不斷建立訂單，把資料庫塞滿。
+  const { items } = await guard(Order, session).listPage({ filter: { status: "pending" }, limit: MAX_PENDING_PER_HOUR });
+  if (items.length === MAX_PENDING_PER_HOUR && Date.now() - items.at(-1).createdAt.getTime() < HOUR) {
+    return { error: "付款嘗試次數過多，請一小時後再試" };
+  }
   const orderNo = randomBytes(10).toString("hex");
   const checkout = createCheckout({
     orderNo,
@@ -232,7 +262,13 @@ export async function startCheckout(session, productId) {
     itemName: product.name,
     email: session.user.email ?? undefined,
   });
-  await guard(Order, session).create({ orderNo, productId, amount: product.amount, live: isLive() });
+  await guard(Order, session).create({
+    orderNo,
+    productId,
+    days: product.days ?? null,
+    amount: product.amount,
+    live: isLive(),
+  });
   return { checkout };
 }
 
@@ -249,19 +285,17 @@ export async function settlePayment({ orderNo, amount, tradeNo }) {
 
 // 付費內容一律用這個函式判斷。有天數的商品會把多次購買的天數接續計算。
 export async function hasPurchased(session, productId) {
-  const product = findProduct(productId);
-  if (!product) return false;
+  if (!findProduct(productId)) return false;
   const orders = await guard(Order, session).list({
     filter: { productId, status: "paid", live: isLive() },
     sort: { paidAt: -1 },
     limit: 100,
   });
-  if (!product.days) return orders.length > 0;
-  let until = 0;
+  if (orders.some(({ days }) => !days)) return true;
   // 人工補登的訂單可能沒有付款時間，改用建立時間計算。
-  for (const { paidAt, createdAt } of orders.reverse()) {
-    until = Math.max(until, new Date(paidAt ?? createdAt).getTime()) + product.days * DAY;
-  }
+  const starts = orders.map(({ paidAt, createdAt, days }) => [new Date(paidAt ?? createdAt).getTime(), days]);
+  let until = 0;
+  for (const [start, days] of starts.sort(([a], [b]) => a - b)) until = Math.max(until, start) + days * DAY;
   return until > Date.now();
 }
 `;
@@ -269,10 +303,24 @@ export async function hasPurchased(session, productId) {
 const ROUTE = `import { settlePayment } from "@/lib/orders";
 import { ACKNOWLEDGE, readNotification } from "@/lib/payment";
 
+const MAX_BYTES = 20_000;
+
+// 邊讀邊檢查大小，避免有人送來巨大的內容占滿記憶體。
+async function readBody(request) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of request.body ?? []) {
+    size += chunk.length;
+    if (size > MAX_BYTES) return null;
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
 // 金流公司從背景送來的付款結果。沒有登入者，完全以簽章驗證。
 export async function POST(request) {
-  const body = await request.text();
-  const notification = body.length <= 20_000 ? readNotification(body) : null;
+  const body = await readBody(request);
+  const notification = body && readNotification(body);
   if (!notification) return new Response("invalid", { status: 400 });
 
   // 資料庫出錯時會回應 500。綠界會稍後重送；藍新不保證重送，要到後台核對。
@@ -400,8 +448,12 @@ describe("綠界簽章", () => {
     assert.equal(payment.isPaymentEnabled(), false);
     assert.equal(payment.readNotification(notify({ orderNo: "a1", amount: 100 })), null);
     process.env.ECPAY_MERCHANT_ID = "1234567";
+    assert.equal(payment.isPaymentEnabled(), false);
+    process.env.ECPAY_HASH_KEY = "privateKey123456";
     assert.equal(payment.readNotification(notify({ orderNo: "a1", amount: 100 })).paid, true);
     assert.equal(payment.readNotification(notify({ orderNo: "a1", amount: 100, SimulatePaid: "1" })).paid, false);
+    const renamed = notify({ orderNo: "a1", amount: 100, SimulatePaid: "1" }).replace("SimulatePaid", "simulatepaid");
+    assert.notEqual(payment.readNotification(renamed)?.paid, true);
   });
 });
 `;
@@ -498,6 +550,14 @@ describe("付款通知", () => {
     assert.equal(payment.isPaymentEnabled(), false);
     assert.equal(payment.readNotification(body), null);
   });
+  it("PAYMENT_MODE 打錯字時停用付款", () => {
+    for (const mode of ["LIVE", "production"]) {
+      process.env.PAYMENT_MODE = mode;
+      assert.equal(payment.isPaymentEnabled(), false);
+    }
+    process.env.PAYMENT_MODE = "";
+    assert.equal(payment.isPaymentEnabled(), true);
+  });
   it("預設連到測試環境，付款網址不同", () => {
     const { action } = payment.createCheckout({ ...order, itemName: "測試 <b>'~&" });
     process.env.PAYMENT_MODE = "live";
@@ -570,6 +630,33 @@ describe("訂單", { skip: !databaseUri && "沒有設定 TEST_MONGODB_URI" }, ()
     const [{ _id }] = await orders();
     await guard(Order, buyer).update(_id, { status: "paid" });
     assert.equal(await hasPurchased(buyer, productId), true);
+  });
+  it("修改商品天數不影響舊訂單，連續購買會接續計算", async () => {
+    const day = 24 * 60 * 60 * 1000;
+    const pay = async (daysAgo) => {
+      await startCheckout(buyer, "paymentTest");
+      const [{ _id }] = await orders();
+      await guard(Order, buyer).update(_id, { status: "paid", paidAt: new Date(Date.now() - daysAgo * day) });
+    };
+    PRODUCTS.paymentTest = { name: "測試月費", amount: 100, days: 30 };
+    try {
+      await pay(65);
+      assert.equal(await hasPurchased(buyer, "paymentTest"), false);
+      PRODUCTS.paymentTest.days = undefined;
+      assert.equal(await hasPurchased(buyer, "paymentTest"), false);
+      PRODUCTS.paymentTest.days = 30;
+      await pay(50);
+      assert.equal(await hasPurchased(buyer, "paymentTest"), false);
+      await pay(40);
+      assert.equal(await hasPurchased(buyer, "paymentTest"), true);
+    } finally {
+      delete PRODUCTS.paymentTest;
+    }
+  });
+  it("同一人短時間內不能無限建立訂單", async () => {
+    for (let i = 0; i < 20; i++) assert.ok((await startCheckout(buyer, productId)).checkout);
+    assert.match((await startCheckout(buyer, productId)).error, /次數過多/);
+    assert.equal((await orders()).length, 20);
   });
   it("買斷的商品不能重複購買，停售後買過的人仍可使用", async () => {
     PRODUCTS.paymentTest = { name: "測試買斷 1.5", amount: 100 };
