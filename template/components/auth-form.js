@@ -41,6 +41,11 @@ export function AuthForm({ mode, googleEnabled, emailEnabled = true, notice = ""
     else setSent({ name, email, times: (sent?.times ?? 0) + 1 });
   }
 
+  function editEmail() {
+    setError("");
+    setSent(null);
+  }
+
   async function signInWithGoogle() {
     setError("");
     const { error } = await authRequest(() =>
@@ -68,7 +73,7 @@ export function AuthForm({ mode, googleEnabled, emailEnabled = true, notice = ""
         <Button type="button" variant="outline" disabled={pending} onClick={() => sendSignUp(sent)}>
           {pending ? "處理中…" : "重新寄送"}
         </Button>
-        <Button type="button" variant="ghost" disabled={pending} onClick={() => setSent(null)}>
+        <Button type="button" variant="ghost" disabled={pending} onClick={editEmail}>
           改用其他信箱
         </Button>
       </div>
@@ -79,7 +84,7 @@ export function AuthForm({ mode, googleEnabled, emailEnabled = true, notice = ""
 
   return (
     <div className="grid gap-5">
-      {!showForm && (
+      {!showForm && !googleEnabled && (
         <p role="alert" className="text-sm text-destructive">
           {authMessage({ code: "EMAIL_NOT_CONFIGURED" })}
         </p>
@@ -92,15 +97,16 @@ export function AuthForm({ mode, googleEnabled, emailEnabled = true, notice = ""
           {!isSignUp && (
             <Field label="密碼" name="password" type="password" autoComplete="current-password" />
           )}
-          {error && (
-            <p role="alert" className="text-sm text-destructive">
-              {error}
-            </p>
-          )}
           <Button type="submit" disabled={pending}>
             {pending ? "處理中…" : isSignUp ? "寄送註冊信" : "登入"}
           </Button>
         </form>
+      )}
+
+      {error && (
+        <p role="alert" className="text-sm text-destructive">
+          {error}
+        </p>
       )}
 
       {googleEnabled && (

@@ -97,11 +97,7 @@ function lock(target, names, check) {
  * publicWhen：選填，例如 { published: true }。設定後才能用 publicReader() 公開讀取符合條件的資料。
  */
 export function defineModel(name, definition, { publicWhen } = {}) {
-  if (mongoose.models[name]) {
-    if (process.env.NODE_ENV === "production") return mongoose.models[name];
-    // 開發時會因為存檔而重新執行：移除舊的 model 再建立，修改欄位後不必重啟伺服器。
-    mongoose.deleteModel(name);
-  }
+  if (mongoose.models[name] && process.env.NODE_ENV === "production") return mongoose.models[name];
 
   const schema = new mongoose.Schema(
     {
@@ -121,7 +117,9 @@ export function defineModel(name, definition, { publicWhen } = {}) {
     throw directAccess();
   });
 
-  const Model = mongoose.model(name, schema);
+  // 開發時存檔會重新執行這裡：直接覆蓋舊的 model，修改欄位後不必重啟伺服器。
+  // 不要改用 deleteModel()，否則先載入的頁面會拿到連不上資料庫的舊 model。
+  const Model = mongoose.model(name, schema, undefined, { overwriteModels: true });
   Model[GUARDED] = true;
   Model[PUBLIC_WHEN] = publicWhen;
   lock(Model, BLOCKED_STATICS, () => {

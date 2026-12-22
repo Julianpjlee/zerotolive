@@ -95,7 +95,9 @@ const hasEmail = (selection) => selection.has("resend") || selection.has("mailgu
 export function notices(selection) {
   const list = [];
   if (selection.has("stripe")) list.push(TEXT.notices.stripeTaiwan, TEXT.notices.commercial);
-  if (hasEmail(selection)) list.push(TEXT.notices.domain);
+  if (hasEmail(selection)) {
+    list.push(TEXT.notices.domain + (selection.has("better-auth") ? TEXT.notices.domainGoogle : ""));
+  }
   if (selection.has("better-auth") && !hasEmail(selection)) list.push(TEXT.notices.noEmail);
   if (selection.has("nextauth")) list.push(TEXT.notices.nextAuth);
   if (selection.has("upstash-redis")) list.push(TEXT.notices.upstash);
@@ -241,7 +243,7 @@ export function deployMd(selection) {
           "在 Environment Variables 填入目前拿得到的變數。密鑰類型選 **Secret**，`NEXT_PUBLIC_` 開頭的選 **Config**。",
         hasAuth(selection) && `登入密鑰請重新產生一組，不要沿用本機的：\`${RANDOM_SECRET}\``,
         selection.has("better-auth") && "`BETTER_AUTH_URL` 請留空，系統會自動使用正式網址。",
-        selection.has("nextauth") && "不要新增 `NEXTAUTH_URL`，系統會自動使用正式網址；填入空白值會讓建置失敗。",
+        selection.has("nextauth") && "不要新增 `NEXTAUTH_URL`，系統會自動使用正式網址；填入空白值會讓建置失敗或登入頁出錯。",
         "按下 Deploy。第一次部署就是正式環境，之後推送其他分支才會產生預覽版。",
       ])}`,
     ],
@@ -310,14 +312,17 @@ function agentSteps(selection) {
     return [
       steps.prepare,
       steps.install,
+      selection.has("stitch-skill") && steps.stitchFiles,
       steps.template,
       steps.templateFiles,
       steps.secrets,
+      steps.authSecret,
       steps.database,
       selection.has("stitch-skill") && steps.stitch,
       steps.product,
       hasIntegration(selectedTools(selection).filter(isExtra)) && steps.integrate,
       steps.verify,
+      steps.verifyData,
       steps.verifyAuth,
       steps.deploy,
     ];
@@ -330,6 +335,7 @@ function agentSteps(selection) {
   return [
     steps.prepare,
     steps.install,
+    selection.has("stitch-skill") && steps.stitchFiles,
     steps.base,
     selection.has("shadcn") && steps.font,
     selection.has("daisyui") && steps.daisyui,
@@ -341,12 +347,14 @@ function agentSteps(selection) {
     scripts.length > 0 && steps.tests(scripts.join("、")),
     steps.files,
     selectedTools(selection).some((tool) => tool.env) && steps.secrets,
+    hasAuth(selection) && steps.authSecret,
     selection.has("mongodb") && steps.database,
     (selection.has("nextauth") || (betterAuth && !hasEmail(selection))) && steps.google,
     selection.has("stitch-skill") && steps.stitch,
     steps.product,
     hasIntegration(selectedTools(selection).filter((tool) => tool.tier === "nice")) && steps.integrate,
     steps.verify,
+    selection.has("mongodb") && steps.verifyData,
     betterAuth && hasEmail(selection) && steps.verifyAuth,
     steps.deploy,
   ];

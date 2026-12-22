@@ -92,10 +92,21 @@ describe("登入流程", () => {
     assert.equal((await post("/sign-up/email", extra)).status, 400);
     await post("/sign-up/email", { name: "攻擊者", email, password: "" });
     await post("/sign-up/email", { name: "本人", email, password: "" });
-    const token = await until(() => tokens(email).length === 2 && tokens(email).at(-1), "沒有收到信");
+    await post("/sign-up/email", { name: "攻擊者", email, password: "" });
+    const token = await until(() => tokens(email).length === 3 && tokens(email)[1], "沒有收到信");
     await post("/reset-password", { newPassword: "owner-pass-1", token });
     const { user } = await (await signIn(email, "owner-pass-1")).json();
     assert.deepEqual([user.name, user.image ?? null], ["本人", null]);
+  });
+
+  it("別人先註冊時填的名稱，不會出現在用忘記密碼啟用的帳號", async () => {
+    const email = address("renamed");
+    await post("/sign-up/email", { name: "攻擊者", email, password: "" });
+    await post("/request-password-reset", { email, redirectTo: "/reset-password" });
+    const token = await until(() => tokens(email).length === 2 && tokens(email).at(-1), "沒有收到信");
+    await post("/reset-password", { newPassword: "owner-pass-1", token });
+    const { user } = await (await signIn(email, "owner-pass-1")).json();
+    assert.equal(user.name, email.split("@")[0]);
   });
 
   it("同時送出多次註冊，回應也相同", async () => {

@@ -161,11 +161,7 @@ function lock(target, names, check) {
  * publicWhen：選填，例如 { published: true }。設定後才能用 publicReader() 公開讀取符合條件的資料。
  */
 export function defineModel(name, definition, { publicWhen } = {}) {
-  if (mongoose.models[name]) {
-    if (process.env.NODE_ENV === "production") return mongoose.models[name];
-    // 開發時會因為存檔而重新執行：移除舊的 model 再建立，修改欄位後不必重啟伺服器。
-    mongoose.deleteModel(name);
-  }
+  if (mongoose.models[name] && process.env.NODE_ENV === "production") return mongoose.models[name];
 
   const schema = new mongoose.Schema(
     {
@@ -185,7 +181,9 @@ export function defineModel(name, definition, { publicWhen } = {}) {
     throw directAccess();
   });
 
-  const Model = mongoose.model(name, schema);
+  // 開發時存檔會重新執行這裡：直接覆蓋舊的 model，修改欄位後不必重啟伺服器。
+  // 不要改用 deleteModel()，否則先載入的頁面會拿到連不上資料庫的舊 model。
+  const Model = mongoose.model(name, schema, undefined, { overwriteModels: true });
   Model[GUARDED] = true;
   Model[PUBLIC_WHEN] = publicWhen;
   lock(Model, BLOCKED_STATICS, () => {
@@ -575,6 +573,14 @@ describe("資料隔離（需要 TEST_MONGODB_URI）", { skip: !databaseUri }, ()
     }
   });
 
+  it("model 重新載入後，先前載入的那一份仍可使用", async () => {
+    await mongoose.disconnect();
+    globalThis.__mongoose.promise = null;
+    const First = defineModel("GuardTestReload", { name: String });
+    defineModel("GuardTestReload", { name: String });
+    assert.equal(await guard(First, alice).count(), 0);
+  });
+
   it("無效 id 不會拋錯", async () => {
     assert.equal(await guard(Item, alice).get("not-an-id"), null);
     assert.equal(await guard(Item, alice).get({ $ne: null }), null);
@@ -598,7 +604,7 @@ const SIGN_UP_FIELDS = ["name", "email", "password"];
 const https = (host) => (host ? \`https://\${host}\` : undefined);
 const isLocal = (url) => /^https?:\\/\\/(localhost|127\\.0\\.0\\.1)(:\\d+)?\\/?$/.test(url ?? "");
 
-// 正式網站卻沒有設定網址時，只有本機可以寄信，避免寄出打不開的連結。
+// 正式網站卻沒有設定網址時，只有本機可以寄信與使用 Google 登入，避免連結指向 localhost。
 const isLocalRequest = (headers) => isLocal(\`http://\${headers?.get("host")}\`);
 
 // 同時接受有 www 與沒有 www 的網址。
@@ -647,6 +653,8 @@ function connectClient() {
   return globalThis.__authClient;
 }
 
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 const passwordLink = (origin, token) => \`\${origin}/reset-password?token=\${encodeURIComponent(token)}\`;
 
 const limitProfile = async (user) => ({
@@ -666,7 +674,9 @@ const beforeAuth = createAuthMiddleware(async (ctx) => {
   if (needsEmail && !isEmailEnabled()) {
     throw new APIError("SERVICE_UNAVAILABLE", { code: "EMAIL_NOT_CONFIGURED", message: "Email is not configured" });
   }
-  if (needsEmail && typeof siteUrls().baseURL !== "string" && !isLocalRequest(ctx.headers)) {
+  const needsSiteUrl = needsEmail || ctx.path === "/sign-in/social";
+  if (needsSiteUrl && typeof siteUrls().baseURL !== "string" && !isLocalRequest(ctx.headers)) {
+    console.error("缺少環境變數 BETTER_AUTH_URL，無法寄信或使用 Google 登入");
     throw new APIError("FORBIDDEN", { code: "INVALID_ORIGIN", message: "BETTER_AUTH_URL is not configured" });
   }
   if (ctx.path !== "/sign-up/email") return;
@@ -680,33 +690,47 @@ const beforeAuth = createAuthMiddleware(async (ctx) => {
     throw new APIError("BAD_REQUEST", { code: "INVALID_NAME", message: "Invalid name" });
   }
   // 不採用請求中的密碼，改用沒有人知道的隨機密碼。
+  // 名稱先放信箱的前半段，等信箱主人點開信中連結後才換成那一次填寫的名稱，別人就無法替他取名。
+  ctx.context.signUpName = name;
+  const placeholder = String(ctx.body.email).split("@")[0];
   return {
-    context: { body: { name, email: ctx.body.email, password: randomBytes(32).toString("base64url") } },
+    context: { body: { name: placeholder, email: ctx.body.email, password: randomBytes(32).toString("base64url") } },
   };
 });
 
 const afterAuth = createAuthMiddleware(async (ctx) => {
+  if (ctx.path === "/reset-password") return applySignUpName(ctx);
   if (ctx.path !== "/sign-up/email") return;
   const { returned, internalAdapter, baseURL } = ctx.context;
   // 同一個新信箱同時送出多次時，後面幾次會建立失敗；帳號其實已存在，照一般流程處理才不會洩漏差異。
   const isDuplicate = returned?.body?.code === "FAILED_TO_CREATE_USER";
   if (returned instanceof Error && !isDuplicate) return;
 
-  const found = await internalAdapter.findUserByEmail(ctx.body.email.toLowerCase());
+  const findUser = () => internalAdapter.findUserByEmail(ctx.body.email.toLowerCase());
+  let found = await findUser();
+  // 同時送出時，另一個請求可能還沒寫完，稍等一下再找。
+  for (let tries = 0; isDuplicate && !found?.user && tries < 20; tries += 1) {
+    await wait(100);
+    found = await findUser();
+  }
   if (!found?.user) {
     console.error("註冊後找不到帳號");
     throw new APIError("INTERNAL_SERVER_ERROR", { code: "SIGN_UP_FAILED", message: "Failed to sign up" });
   }
-  // 還沒驗證的帳號可能是別人先建立的，名稱以最近一次填寫的為準。
-  if (!found.user.emailVerified && found.user.name !== ctx.body.name) {
-    await internalAdapter.updateUser(found.user.id, { name: ctx.body.name });
-  }
   const token = randomBytes(24).toString("base64url");
+  const expiresAt = new Date(Date.now() + LINK_MINUTES * 60_000);
   await internalAdapter.createVerificationValue({
     identifier: \`reset-password:\${token}\`,
     value: found.user.id,
-    expiresAt: new Date(Date.now() + LINK_MINUTES * 60_000),
+    expiresAt,
   });
+  if (!found.user.emailVerified) {
+    await internalAdapter.createVerificationValue({
+      identifier: \`sign-up-name:\${token}\`,
+      value: JSON.stringify({ id: found.user.id, name: ctx.context.signUpName }),
+      expiresAt,
+    });
+  }
   try {
     // 新信箱與已註冊的信箱都會寄信並等待結果，所以寄送失敗可以如實回報。
     await sendEmail({
@@ -726,6 +750,16 @@ const afterAuth = createAuthMiddleware(async (ctx) => {
   // 不論信箱是否已註冊，都回傳相同內容。直接回傳 Response，才不會沿用建立失敗時的狀態碼。
   return Response.json({ status: true });
 });
+
+// 信箱主人用註冊信設定密碼後，才採用那封信對應的名稱。
+async function applySignUpName(ctx) {
+  const { returned, internalAdapter } = ctx.context;
+  if (returned instanceof Error) return;
+  const saved = await internalAdapter.consumeVerificationValue(\`sign-up-name:\${ctx.body.token}\`);
+  if (!saved) return;
+  const { id, name } = JSON.parse(saved.value);
+  await internalAdapter.updateUser(id, { name });
+}
 
 async function createAuth() {
   const { MONGODB_URI, BETTER_AUTH_SECRET, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, VERCEL } = process.env;
@@ -931,6 +965,11 @@ export function AuthForm({ mode, googleEnabled, emailEnabled = true, notice = ""
     else setSent({ name, email, times: (sent?.times ?? 0) + 1 });
   }
 
+  function editEmail() {
+    setError("");
+    setSent(null);
+  }
+
   async function signInWithGoogle() {
     setError("");
     const { error } = await authRequest(() =>
@@ -958,7 +997,7 @@ export function AuthForm({ mode, googleEnabled, emailEnabled = true, notice = ""
         <Button type="button" variant="outline" disabled={pending} onClick={() => sendSignUp(sent)}>
           {pending ? "處理中…" : "重新寄送"}
         </Button>
-        <Button type="button" variant="ghost" disabled={pending} onClick={() => setSent(null)}>
+        <Button type="button" variant="ghost" disabled={pending} onClick={editEmail}>
           改用其他信箱
         </Button>
       </div>
@@ -969,7 +1008,7 @@ export function AuthForm({ mode, googleEnabled, emailEnabled = true, notice = ""
 
   return (
     <div className="grid gap-5">
-      {!showForm && (
+      {!showForm && !googleEnabled && (
         <p role="alert" className="text-sm text-destructive">
           {authMessage({ code: "EMAIL_NOT_CONFIGURED" })}
         </p>
@@ -982,15 +1021,16 @@ export function AuthForm({ mode, googleEnabled, emailEnabled = true, notice = ""
           {!isSignUp && (
             <Field label="密碼" name="password" type="password" autoComplete="current-password" />
           )}
-          {error && (
-            <p role="alert" className="text-sm text-destructive">
-              {error}
-            </p>
-          )}
           <Button type="submit" disabled={pending}>
             {pending ? "處理中…" : isSignUp ? "寄送註冊信" : "登入"}
           </Button>
         </form>
+      )}
+
+      {error && (
+        <p role="alert" className="text-sm text-destructive">
+          {error}
+        </p>
       )}
 
       {googleEnabled && (
@@ -1119,23 +1159,39 @@ export function ResetPasswordForm({ token }) {
 `,
   "components/sign-out-button.js": `"use client";
 
+import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { authClient } from "@/lib/auth-client";
+import { authRequest } from "@/lib/auth-messages";
 
 export function SignOutButton() {
   const router = useRouter();
+  const [pending, setPending] = useState(false);
+  const [failed, setFailed] = useState(false);
 
   async function signOut() {
-    await authClient.signOut();
+    setPending(true);
+    setFailed(false);
+    const { error } = await authRequest(() => authClient.signOut());
+    setPending(false);
+    // 沒有成功登出就留在原頁，避免使用者以為已經登出。
+    if (error) return setFailed(true);
     router.push("/");
     router.refresh();
   }
 
   return (
-    <Button variant="outline" size="sm" onClick={signOut}>
-      登出
-    </Button>
+    <div className="grid shrink-0 justify-items-end gap-1">
+      <Button variant="outline" size="sm" disabled={pending} onClick={signOut}>
+        登出
+      </Button>
+      {failed && (
+        <p role="alert" className="text-xs text-destructive">
+          登出失敗，請再試一次
+        </p>
+      )}
+    </div>
   );
 }
 `,
@@ -1306,10 +1362,21 @@ describe("登入流程", () => {
     assert.equal((await post("/sign-up/email", extra)).status, 400);
     await post("/sign-up/email", { name: "攻擊者", email, password: "" });
     await post("/sign-up/email", { name: "本人", email, password: "" });
-    const token = await until(() => tokens(email).length === 2 && tokens(email).at(-1), "沒有收到信");
+    await post("/sign-up/email", { name: "攻擊者", email, password: "" });
+    const token = await until(() => tokens(email).length === 3 && tokens(email)[1], "沒有收到信");
     await post("/reset-password", { newPassword: "owner-pass-1", token });
     const { user } = await (await signIn(email, "owner-pass-1")).json();
     assert.deepEqual([user.name, user.image ?? null], ["本人", null]);
+  });
+
+  it("別人先註冊時填的名稱，不會出現在用忘記密碼啟用的帳號", async () => {
+    const email = address("renamed");
+    await post("/sign-up/email", { name: "攻擊者", email, password: "" });
+    await post("/request-password-reset", { email, redirectTo: "/reset-password" });
+    const token = await until(() => tokens(email).length === 2 && tokens(email).at(-1), "沒有收到信");
+    await post("/reset-password", { newPassword: "owner-pass-1", token });
+    const { user } = await (await signIn(email, "owner-pass-1")).json();
+    assert.equal(user.name, email.split("@")[0]);
   });
 
   it("同時送出多次註冊，回應也相同", async () => {

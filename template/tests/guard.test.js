@@ -218,6 +218,14 @@ describe("資料隔離（需要 TEST_MONGODB_URI）", { skip: !databaseUri }, ()
     }
   });
 
+  it("model 重新載入後，先前載入的那一份仍可使用", async () => {
+    await mongoose.disconnect();
+    globalThis.__mongoose.promise = null;
+    const First = defineModel("GuardTestReload", { name: String });
+    defineModel("GuardTestReload", { name: String });
+    assert.equal(await guard(First, alice).count(), 0);
+  });
+
   it("無效 id 不會拋錯", async () => {
     assert.equal(await guard(Item, alice).get("not-an-id"), null);
     assert.equal(await guard(Item, alice).get({ $ne: null }), null);

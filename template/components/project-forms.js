@@ -1,12 +1,23 @@
 "use client";
 
 import { useActionState } from "react";
+import { unstable_rethrow } from "next/navigation";
 import { createProject, deleteProject } from "@/app/dashboard/actions";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
+async function submitProject(previous, formData) {
+  try {
+    return await createProject(previous, formData);
+  } catch (error) {
+    // 導向登入頁也是用例外實作，要交還給 Next.js 處理。
+    unstable_rethrow(error);
+    return { error: "無法連線，請稍後再試", name: formData.get("name") };
+  }
+}
+
 export function CreateProjectForm() {
-  const [state, action, pending] = useActionState(createProject, {});
+  const [state, action, pending] = useActionState(submitProject, {});
 
   return (
     <form action={action} className="grid gap-2">

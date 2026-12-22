@@ -7,7 +7,7 @@ const isProduction = () => process.env.NODE_ENV === "production";
 const isConfigured = () =>
   Boolean(process.env.MAILGUN_API_KEY && process.env.MAILGUN_DOMAIN && process.env.EMAIL_FROM);
 
-// 正式模式一定要設定寄信，否則註冊頁會停用並說明原因。
+// 正式模式一定要設定寄信，否則 sendEmail() 會拋錯，註冊頁也會停用。
 export const isEmailEnabled = () => !isProduction() || isConfigured();
 
 export async function sendEmail({ to, subject, text }) {

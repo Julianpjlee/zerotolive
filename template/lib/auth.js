@@ -15,7 +15,7 @@ const SIGN_UP_FIELDS = ["name", "email", "password"];
 const https = (host) => (host ? `https://${host}` : undefined);
 const isLocal = (url) => /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?\/?$/.test(url ?? "");
 
-// 正式網站卻沒有設定網址時，只有本機可以寄信，避免寄出打不開的連結。
+// 正式網站卻沒有設定網址時，只有本機可以寄信與使用 Google 登入，避免連結指向 localhost。
 const isLocalRequest = (headers) => isLocal(`http://${headers?.get("host")}`);
 
 // 同時接受有 www 與沒有 www 的網址。
@@ -64,6 +64,8 @@ function connectClient() {
   return globalThis.__authClient;
 }
 
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 const passwordLink = (origin, token) => `${origin}/reset-password?token=${encodeURIComponent(token)}`;
 
 const limitProfile = async (user) => ({
@@ -83,7 +85,9 @@ const beforeAuth = createAuthMiddleware(async (ctx) => {
   if (needsEmail && !isEmailEnabled()) {
     throw new APIError("SERVICE_UNAVAILABLE", { code: "EMAIL_NOT_CONFIGURED", message: "Email is not configured" });
   }
-  if (needsEmail && typeof siteUrls().baseURL !== "string" && !isLocalRequest(ctx.headers)) {
+  const needsSiteUrl = needsEmail || ctx.path === "/sign-in/social";
+  if (needsSiteUrl && typeof siteUrls().baseURL !== "string" && !isLocalRequest(ctx.headers)) {
+    console.error("缺少環境變數 BETTER_AUTH_URL，無法寄信或使用 Google 登入");
     throw new APIError("FORBIDDEN", { code: "INVALID_ORIGIN", message: "BETTER_AUTH_URL is not configured" });
   }
   if (ctx.path !== "/sign-up/email") return;
@@ -97,33 +101,47 @@ const beforeAuth = createAuthMiddleware(async (ctx) => {
     throw new APIError("BAD_REQUEST", { code: "INVALID_NAME", message: "Invalid name" });
   }
   // 不採用請求中的密碼，改用沒有人知道的隨機密碼。
+  // 名稱先放信箱的前半段，等信箱主人點開信中連結後才換成那一次填寫的名稱，別人就無法替他取名。
+  ctx.context.signUpName = name;
+  const placeholder = String(ctx.body.email).split("@")[0];
   return {
-    context: { body: { name, email: ctx.body.email, password: randomBytes(32).toString("base64url") } },
+    context: { body: { name: placeholder, email: ctx.body.email, password: randomBytes(32).toString("base64url") } },
   };
 });
 
 const afterAuth = createAuthMiddleware(async (ctx) => {
+  if (ctx.path === "/reset-password") return applySignUpName(ctx);
   if (ctx.path !== "/sign-up/email") return;
   const { returned, internalAdapter, baseURL } = ctx.context;
   // 同一個新信箱同時送出多次時，後面幾次會建立失敗；帳號其實已存在，照一般流程處理才不會洩漏差異。
   const isDuplicate = returned?.body?.code === "FAILED_TO_CREATE_USER";
   if (returned instanceof Error && !isDuplicate) return;
 
-  const found = await internalAdapter.findUserByEmail(ctx.body.email.toLowerCase());
+  const findUser = () => internalAdapter.findUserByEmail(ctx.body.email.toLowerCase());
+  let found = await findUser();
+  // 同時送出時，另一個請求可能還沒寫完，稍等一下再找。
+  for (let tries = 0; isDuplicate && !found?.user && tries < 20; tries += 1) {
+    await wait(100);
+    found = await findUser();
+  }
   if (!found?.user) {
     console.error("註冊後找不到帳號");
     throw new APIError("INTERNAL_SERVER_ERROR", { code: "SIGN_UP_FAILED", message: "Failed to sign up" });
   }
-  // 還沒驗證的帳號可能是別人先建立的，名稱以最近一次填寫的為準。
-  if (!found.user.emailVerified && found.user.name !== ctx.body.name) {
-    await internalAdapter.updateUser(found.user.id, { name: ctx.body.name });
-  }
   const token = randomBytes(24).toString("base64url");
+  const expiresAt = new Date(Date.now() + LINK_MINUTES * 60_000);
   await internalAdapter.createVerificationValue({
     identifier: `reset-password:${token}`,
     value: found.user.id,
-    expiresAt: new Date(Date.now() + LINK_MINUTES * 60_000),
+    expiresAt,
   });
+  if (!found.user.emailVerified) {
+    await internalAdapter.createVerificationValue({
+      identifier: `sign-up-name:${token}`,
+      value: JSON.stringify({ id: found.user.id, name: ctx.context.signUpName }),
+      expiresAt,
+    });
+  }
   try {
     // 新信箱與已註冊的信箱都會寄信並等待結果，所以寄送失敗可以如實回報。
     await sendEmail({
@@ -143,6 +161,16 @@ const afterAuth = createAuthMiddleware(async (ctx) => {
   // 不論信箱是否已註冊，都回傳相同內容。直接回傳 Response，才不會沿用建立失敗時的狀態碼。
   return Response.json({ status: true });
 });
+
+// 信箱主人用註冊信設定密碼後，才採用那封信對應的名稱。
+async function applySignUpName(ctx) {
+  const { returned, internalAdapter } = ctx.context;
+  if (returned instanceof Error) return;
+  const saved = await internalAdapter.consumeVerificationValue(`sign-up-name:${ctx.body.token}`);
+  if (!saved) return;
+  const { id, name } = JSON.parse(saved.value);
+  await internalAdapter.updateUser(id, { name });
+}
 
 async function createAuth() {
   const { MONGODB_URI, BETTER_AUTH_SECRET, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, VERCEL } = process.env;
