@@ -1,0 +1,126 @@
+"use client";
+
+import { useMemo } from "react";
+import { TriangleAlertIcon } from "lucide-react";
+import { CopyButton } from "@/components/copy-button";
+import { Button } from "@/components/ui/button";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import {
+  agentPrompt,
+  agentsMd,
+  deployMd,
+  envExample,
+  fitsTemplate,
+  installCommands,
+  notices,
+  officialLinks,
+} from "@/lib/generate";
+import { TEXT } from "@/lib/stack-config";
+
+const LINKS = officialLinks();
+
+function OfficialButton({ href, children }) {
+  if (!href) {
+    return (
+      <Button variant="outline" disabled>
+        {children}・即將推出
+      </Button>
+    );
+  }
+  return (
+    <Button variant="outline" asChild>
+      <a href={href} target="_blank" rel="noopener noreferrer">
+        {children}
+      </a>
+    </Button>
+  );
+}
+
+function TextPreview({ text }) {
+  return (
+    <pre
+      tabIndex={0}
+      className="max-h-[60vh] overflow-auto rounded-lg border bg-muted/40 p-4 font-mono text-[13px] leading-relaxed break-words whitespace-pre-wrap outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+    >
+      <code>{text}</code>
+    </pre>
+  );
+}
+
+function CommandList({ commands }) {
+  return (
+    <div className="space-y-3">
+      <p className="flex items-center gap-2 text-sm">
+        <TriangleAlertIcon className="size-4 shrink-0" />
+        {TEXT.installWarning}
+      </p>
+      <ol className="divide-y rounded-lg border bg-muted/40">
+        {commands.map((command) => (
+          <li key={command} className="flex items-start gap-2 py-2 pr-2 pl-4">
+            <pre className="min-w-0 flex-1 py-1.5 font-mono text-[13px] leading-relaxed break-words whitespace-pre-wrap">
+              <code>{command}</code>
+            </pre>
+            <CopyButton text={command} label="複製這行指令" iconOnly variant="ghost" size="icon-sm" />
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
+}
+
+export function OutputPanel({ selection }) {
+  const { prompt, commands, files } = useMemo(() => {
+    const commands = installCommands(selection);
+    return {
+      prompt: agentPrompt(selection),
+      commands,
+      files: [
+        { id: "agents", label: "AGENTS.md", text: agentsMd(selection) },
+        { id: "install", label: "Install", text: `${commands.join("\n")}\n` },
+        { id: "env", label: ".env.example", text: envExample(selection) },
+        { id: "deploy", label: "DEPLOY.md", text: deployMd(selection) },
+      ],
+    };
+  }, [selection]);
+
+  return (
+    <section aria-label="產出內容" className="min-w-0 space-y-6 lg:sticky lg:top-6 lg:self-start">
+      <div className="space-y-3">
+        <CopyButton text={prompt} label="複製給 AI" size="lg" className="w-full" />
+        <div className="grid gap-2 sm:grid-cols-2">
+          <OfficialButton href={LINKS.template}>查看範本程式碼</OfficialButton>
+          <OfficialButton href={LINKS.deploy}>Deploy with Vercel</OfficialButton>
+        </div>
+        {LINKS.template && (
+          <p className="text-sm text-muted-foreground">
+            {fitsTemplate(selection)
+              ? "範本內含核心工具，加選功能由 AI 另外安裝。"
+              : "目前的組合與範本不同，請改用「複製給 AI」。"}
+          </p>
+        )}
+        {notices(selection).map((notice) => (
+          <p key={notice} role="note" className="flex gap-2 text-sm">
+            <TriangleAlertIcon className="mt-0.5 size-4 shrink-0" />
+            {notice}
+          </p>
+        ))}
+      </div>
+
+      <Tabs defaultValue="agents" className="gap-4">
+        <TabsList className="w-full overflow-x-auto">
+          {files.map((file) => (
+            <TabsTrigger key={file.id} value={file.id} className="text-xs sm:text-sm">
+              {file.label}
+            </TabsTrigger>
+          ))}
+        </TabsList>
+        {files.map((file) => (
+          <TabsContent key={file.id} value={file.id} className="space-y-3">
+            {file.id === "install" ? <CommandList commands={commands} /> : <TextPreview text={file.text} />}
+            <CopyButton text={file.text} label="複製本頁" variant="outline" size="sm" />
+          </TabsContent>
+        ))}
+      </Tabs>
+    </section>
+  );
+}
