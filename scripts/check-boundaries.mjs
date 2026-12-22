@@ -9,11 +9,11 @@ const SKIP = new Set(["node_modules", ".next", "out", ".git"]);
 // 檢查所有看起來像路徑的字串，不管用哪一種寫法引用；url() 可以不加引號，另外處理。
 const PATHS = [
   /["'`]((?:\.{1,2}|@)\/[^"'`\n]*)["'`]/g,
-  /(?:\b(?:from|import|require|URL)\s*\(?\s*|"baseUrl":\s*)["'`](\.\.)["'`]/g,
+  /(?:\b(?:from|import|require|URL)\s*\(?\s*|\b(?:baseUrl|cwd|root)"?:\s*|\b\w+Sync\(\s*)["'`](\.\.)["'`]/g,
   /\burl\(\s*((?:\.{1,2}|@)\/[^)"'\s]+)/g,
 ];
 // join(root, "..") 或 `${root}/../` 這類分段寫法。這是防呆檢查，不能阻擋刻意組出來的路徑。
-const CALL = String.raw`(?<![.\w])(?:path\.)?(?:join|resolve)\([^;]*?`;
+const CALL = String.raw`\b(?:join|resolve)\((?:[^;]*?,)?\s*`;
 const PARENT_SEGMENT = new RegExp(CALL + /["'`]\.\.["'`]|[^."'`\s]\/\.\.\/|["'`]\/\.\.\//.source);
 const names = (folder) => new RegExp(`["'\`/]${folder}/|${CALL}["'\`]${folder}["'\`]`);
 const errors = [];
