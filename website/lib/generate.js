@@ -277,7 +277,7 @@ export function deployMd(selection) {
         hasAuth(selection) && "用兩個帳號登入，確認彼此看不到對方的資料。",
         hasEmail(selection) && "確認信件能寄到自己的另一個信箱，並檢查垃圾信匣。",
         selection.has("stripe") && "用測試卡完成一次付款，確認 Webhook 顯示成功。",
-        paymentFiles(selection) && "用測試卡完成一次付款，確認付款的帳號看得到付費內容、其他帳號看不到。",
+        paymentFiles(selection) && "在 `PAYMENT_MODE=test` 時用測試卡完成一次付款，確認付款的帳號看得到付費內容、其他帳號看不到。",
         services.length > 0 && "在各服務後台設定用量或費用警示。",
       ]),
     ],
@@ -304,9 +304,9 @@ function attachedSection(selection) {
   const files = attachedFiles(selection);
   if (files.length === 0) return null;
   const base = `${SITE.url}/ai/files/`;
-  // 只有與範本相同的檔案才有網址；寄信與付款檔會依選擇而不同。
+  const published = new Map(aiFiles().map(([name, source]) => [source, name]));
   const link = (path, source) =>
-    SITE.url && source === TEMPLATE_SOURCE[path] ? `${base}${attachedFileName(path)}\n\n` : "";
+    SITE.url && published.has(sanitize(source)) ? `${base}${published.get(sanitize(source))}\n\n` : "";
   const blocks = files.map(
     ([path, source]) => `### \`${path}\`\n\n${link(path, source)}${fence(LANGUAGES[extension(path)], source)}`,
   );
@@ -401,9 +401,13 @@ export function agentPrompt(selection) {
 
 export const AI_PRESETS = [SIMPLE_PRESET, ...PRESETS];
 
-// 每個附加檔案的純文字版，內容與範本相同。
-export const aiFiles = () =>
-  Object.entries(TEMPLATE_SOURCE).map(([path, source]) => [attachedFileName(path), sanitize(source)]);
+// 每個附加檔案的純文字版。依選擇而不同的檔案，檔名前面加上工具名稱。
+export function aiFiles() {
+  const variants = { ...PAYMENT_SOURCE, mailgun: { "lib/email.js": MAILGUN_EMAIL }, "no-email": { "lib/email.js": NO_EMAIL } };
+  const named = (files, prefix = "") =>
+    Object.entries(files).map(([path, source]) => [prefix + attachedFileName(path), sanitize(source)]);
+  return [...named(TEMPLATE_SOURCE), ...Object.entries(variants).flatMap(([id, files]) => named(files, `${id}-`))];
+}
 
 export function llmsTxt() {
   const link = (preset) => `${SITE.url}/ai/${preset.id}.txt`;

@@ -142,8 +142,19 @@ describe("產出內容", () => {
     const names = gen.aiFiles().map(([name]) => name);
     assert.equal(new Set(names).size, names.length);
     for (const name of names) assert.match(name, /^[\w.-]+\.txt$/);
-    for (const [name, source] of gen.aiFiles()) {
-      assert.ok(Object.values(TEMPLATE_SOURCE).includes(source), `${name} 的內容被改動`);
+    const published = new Map(gen.aiFiles().map(([name, source]) => [source, name]));
+    const original = SITE.url;
+    try {
+      SITE.url = "https://example.com";
+      for (const selection of Object.values(selections)) {
+        const prompt = gen.agentPrompt(selection);
+        for (const [path, source] of gen.attachedFiles(selection)) {
+          assert.ok(published.has(source), `${path} 沒有發佈，或內容被改動`);
+          assert.ok(prompt.includes(`### \`${path}\`\n\nhttps://example.com/ai/files/${published.get(source)}\n`), path);
+        }
+      }
+    } finally {
+      SITE.url = original;
     }
   });
   it("需要正式網址的服務排在第一次部署之後", () => {
