@@ -1,35 +1,76 @@
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import mongoose from "mongoose";
-import { guard, GuardError } from "../lib/db/guard.js";
-import { Project } from "../lib/db/models/project.js";
+import { defineModel, guard, GuardError, publicReader } from "../lib/db/guard.js";
+
+// 測試專用的 model，與網站的業務資料無關；換掉 lib/db/models/ 的範例不會影響這裡。
+let peek = null;
+const Item = defineModel(
+  "GuardTestItem",
+  {
+    name: {
+      type: String,
+      required: true,
+      maxlength: 80,
+      validate: {
+        validator() {
+          return peek ? peek() : true;
+        },
+      },
+    },
+    amount: { type: Number, default: 0 },
+    tags: { type: [String], default: undefined },
+    published: { type: Boolean, default: false },
+  },
+  { publicWhen: { published: true } },
+);
+const Private = defineModel("GuardTestPrivate", { name: String });
 
 const alice = { user: { id: "alice" } };
 const bob = { user: { id: "bob" } };
+const databaseUri = process.env.TEST_MONGODB_URI;
+
+if (!databaseUri) {
+  console.warn("\n⚠ 沒有設定 TEST_MONGODB_URI，資料隔離測試不會執行。以下的「通過」不包含資料隔離。\n");
+}
 
 describe("繞過權限層會被擋下（不需要資料庫）", () => {
+  const id = new mongoose.Types.ObjectId();
+  const off = { middleware: false };
   const directCalls = {
-    find: () => Project.find(),
-    findOne: () => Project.findOne(),
-    findById: () => Project.findById(new mongoose.Types.ObjectId()),
-    findOneAndUpdate: () => Project.findOneAndUpdate({}, { name: "x" }),
-    findOneAndDelete: () => Project.findOneAndDelete({}),
-    findOneAndReplace: () => Project.findOneAndReplace({}, { name: "x", ownerId: "x" }),
-    replaceOne: () => Project.replaceOne({}, { name: "x", ownerId: "x" }),
-    updateOne: () => Project.updateOne({}, { name: "x" }),
-    updateMany: () => Project.updateMany({}, { name: "x" }),
-    deleteOne: () => Project.deleteOne({}),
-    deleteMany: () => Project.deleteMany({}),
-    countDocuments: () => Project.countDocuments(),
-    estimatedDocumentCount: () => Project.estimatedDocumentCount(),
-    distinct: () => Project.distinct("name"),
-    aggregate: () => Project.aggregate([{ $match: {} }]),
-    create: () => Project.create({ name: "x", ownerId: "x" }),
-    save: () => new Project({ name: "x", ownerId: "x" }).save(),
-    insertMany: () => Project.insertMany([{ name: "x", ownerId: "x" }]),
-    bulkWrite: () => Project.bulkWrite([{ deleteMany: { filter: {} } }]),
-    documentDeleteOne: () => new Project({ name: "x", ownerId: "x" }).deleteOne(),
-    documentUpdateOne: () => new Project({ name: "x", ownerId: "x" }).updateOne({ name: "y" }),
+    hydrate: () => Item.hydrate({ _id: id, ownerId: "x" }),
+    discriminator: () => Item.discriminator("GuardTestChild", new mongoose.Schema({})),
+    "create（關閉 middleware）": () => Item.create([{ name: "x", ownerId: "x" }], off),
+    "insertOne（關閉 middleware）": () => Item.insertOne({ name: "x", ownerId: "x" }, off),
+    find: () => Item.find(),
+    findOne: () => Item.findOne(),
+    findById: () => Item.findById(id),
+    exists: () => Item.exists({}),
+    where: () => Item.where({}).find(),
+    watch: () => Item.watch(),
+    findOneAndUpdate: () => Item.findOneAndUpdate({}, { name: "x" }),
+    findOneAndDelete: () => Item.findOneAndDelete({}),
+    findOneAndReplace: () => Item.findOneAndReplace({}, { name: "x", ownerId: "x" }),
+    replaceOne: () => Item.replaceOne({}, { name: "x", ownerId: "x" }),
+    updateOne: () => Item.updateOne({}, { name: "x" }),
+    updateMany: () => Item.updateMany({}, { name: "x" }),
+    deleteOne: () => Item.deleteOne({}),
+    deleteMany: () => Item.deleteMany({}),
+    countDocuments: () => Item.countDocuments(),
+    estimatedDocumentCount: () => Item.estimatedDocumentCount(),
+    distinct: () => Item.distinct("name"),
+    aggregate: () => Item.aggregate([{ $match: {} }]),
+    create: () => Item.create({ name: "x", ownerId: "x" }),
+    save: () => new Item({ name: "x", ownerId: "x" }).save(),
+    insertMany: () => Item.insertMany([{ name: "x", ownerId: "x" }]),
+    bulkWrite: () => Item.bulkWrite([{ deleteMany: { filter: {} } }]),
+    bulkSave: () => Item.bulkSave([new Item({ name: "x", ownerId: "x" })]),
+    documentDeleteOne: () => new Item({ name: "x", ownerId: "x" }).deleteOne(),
+    documentUpdateOne: () => new Item({ name: "x", ownerId: "x" }).updateOne({ name: "y" }),
+    "find（關閉 middleware）": () => Item.find({}, null, off),
+    "deleteMany（關閉 middleware）": () => Item.deleteMany({}, off),
+    "aggregate（關閉 middleware）": () => Item.aggregate([], off),
+    "save（關閉 middleware）": () => new Item({ name: "x", ownerId: "x" }).save(off),
   };
 
   for (const [name, call] of Object.entries(directCalls)) {
@@ -39,52 +80,154 @@ describe("繞過權限層會被擋下（不需要資料庫）", () => {
   }
 
   it("未登入", () => {
-    assert.throws(() => guard(Project, null), GuardError);
-    assert.throws(() => guard(Project, { user: {} }), GuardError);
+    assert.throws(() => guard(Item, null), GuardError);
+    assert.throws(() => guard(Item, { user: {} }), GuardError);
+    assert.throws(() => guard(Item, { user: { id: { $ne: null } } }), GuardError);
+  });
+
+  it("不接受 defineModel 以外的 model", () => {
+    const Raw = mongoose.model("GuardTestRaw", new mongoose.Schema({ name: String }));
+    assert.throws(() => guard(Raw, alice), GuardError);
+    assert.throws(() => publicReader(Raw), GuardError);
+  });
+
+  it("沒有設定 publicWhen 就不能公開讀取", () => {
+    assert.throws(() => publicReader(Private), GuardError);
+    const reader = publicReader(Item);
+    assert.deepEqual(Object.keys(reader).sort(), ["count", "get", "list", "listPage"]);
   });
 
   it("拒絕運算子注入與竄改擁有者", async () => {
-    const projects = guard(Project, alice);
-    assert.throws(() => projects.list({ filter: { name: { $ne: null } } }), GuardError);
-    assert.throws(() => projects.list({ filter: { $or: [] } }), GuardError);
-    assert.throws(() => projects.list({ filter: { ownerId: "bob" } }), GuardError);
-    assert.throws(() => projects.create({ name: "x", ownerId: "bob" }), GuardError);
-    await assert.rejects(projects.update(String(new mongoose.Types.ObjectId()), { ownerId: "bob" }), GuardError);
+    const items = guard(Item, alice);
+    const id = String(new mongoose.Types.ObjectId());
+    await assert.rejects(items.list({ filter: { name: { $ne: null } } }), GuardError);
+    await assert.rejects(items.list({ filter: { $or: [] } }), GuardError);
+    await assert.rejects(items.list({ filter: { ownerId: "bob" } }), GuardError);
+    await assert.rejects(items.count({ name: ["a"] }), GuardError);
+    await assert.rejects(items.create({ name: "x", ownerId: "bob" }), GuardError);
+    await assert.rejects(items.create({ name: "x", tags: [{ $gt: "" }] }), GuardError);
+    await assert.rejects(items.update(id, { ownerId: "bob" }), GuardError);
+    await assert.rejects(items.sum("name"), GuardError);
+  });
+
+  it("拒絕不存在的欄位與不合法的排序", async () => {
+    const items = guard(Item, alice);
+    for (const field of ["nmae", "constructor", "toString"]) {
+      await assert.rejects(items.count({ [field]: "x" }), GuardError);
+      await assert.rejects(items.list({ sort: { [field]: 1 } }), GuardError);
+    }
+    await assert.rejects(items.list({ sort: { name: { $meta: "textScore" } } }), GuardError);
+    await assert.rejects(publicReader(Item).list({ sort: { ownerId: 1 } }), GuardError);
+  });
+
+  it("可以重複使用同一個 Schema，重新定義時採用新欄位", () => {
+    const Part = new mongoose.Schema({ label: String });
+    defineModel("GuardTestParts", { parts: [Part] });
+    const Again = defineModel("GuardTestParts", { parts: [Part], note: String });
+    assert.ok(Again.schema.path("note"));
   });
 });
 
-describe("資料隔離（需要 TEST_MONGODB_URI）", { skip: !process.env.TEST_MONGODB_URI }, () => {
+describe("資料隔離（需要 TEST_MONGODB_URI）", { skip: !databaseUri }, () => {
+  const clear = async () => {
+    for (const session of [alice, bob]) {
+      const items = guard(Item, session);
+      let rest;
+      while ((rest = await items.listPage({ limit: 100 })).items.length > 0) {
+        for (const item of rest.items) await items.remove(item._id);
+      }
+    }
+  };
   before(async () => {
-    process.env.MONGODB_URI = process.env.TEST_MONGODB_URI;
+    process.env.MONGODB_URI = databaseUri;
+    await clear();
   });
   after(async () => {
-    for (const session of [alice, bob]) {
-      const projects = guard(Project, session);
-      for (const project of await projects.list()) await projects.remove(String(project._id));
-    }
+    await clear();
     await mongoose.disconnect();
   });
 
   it("使用者只能讀寫自己的資料", async () => {
-    const created = await guard(Project, alice).create({ name: "Alice 的專案" });
+    const created = await guard(Item, alice).create({ name: "Alice 的資料", amount: 5 });
     const id = String(created._id);
-    const asBob = guard(Project, bob);
+    const asBob = guard(Item, bob);
 
     assert.equal(await asBob.get(id), null);
+    assert.equal(await asBob.get(created._id), null);
     assert.equal(await asBob.update(id, { name: "被竄改" }), null);
     assert.equal(await asBob.remove(id), false);
     assert.equal((await asBob.list()).length, 0);
     assert.equal(await asBob.count(), 0);
+    assert.equal(await asBob.sum("amount"), 0);
 
-    const asAlice = guard(Project, alice);
-    assert.equal((await asAlice.get(id)).name, "Alice 的專案");
-    assert.equal((await asAlice.update(id, { name: "新名稱" })).name, "新名稱");
+    const asAlice = guard(Item, alice);
+    assert.equal((await asAlice.get(id)).name, "Alice 的資料");
+    assert.equal((await asAlice.update(created._id, { name: "新名稱" })).name, "新名稱");
     assert.equal(await asAlice.count(), 1);
     assert.equal(await asAlice.remove(id), true);
   });
 
+  it("可以存陣列，也能分頁與合計超過 100 筆", async () => {
+    const items = guard(Item, alice);
+    const tagged = await items.create({ name: "標籤", tags: ["a", "b"] });
+    assert.deepEqual((await items.get(tagged._id)).tags, ["a", "b"]);
+    await items.remove(tagged._id);
+
+    await Promise.all(Array.from({ length: 103 }, () => items.create({ name: "x", amount: 2 })));
+    assert.equal(await items.count(), 103);
+    assert.equal(await items.sum("amount"), 206);
+    const first = await items.listPage({ limit: 100 });
+    const second = await items.listPage({ limit: 100, page: 2 });
+    assert.deepEqual([first.items.length, first.hasMore], [100, true]);
+    assert.deepEqual([second.items.length, second.hasMore], [3, false]);
+    const ids = (await items.list({ limit: 3, sort: { _id: 1 } })).map((item) => String(item._id));
+    assert.deepEqual(ids, [...ids].sort());
+    assert.equal(new Set([...first.items, ...second.items].map((item) => String(item._id))).size, 103);
+  });
+
+  it("公開讀取只看得到公開的資料，而且不含 ownerId", async () => {
+    const draft = await guard(Item, bob).create({ name: "草稿" });
+    const open = await guard(Item, bob).create({ name: "公開", published: true });
+    const visitor = publicReader(Item);
+    assert.equal(await visitor.get(draft._id), null);
+    assert.equal((await visitor.get(open._id)).name, "公開");
+    assert.equal((await visitor.get(open._id)).ownerId, undefined);
+    assert.deepEqual((await visitor.list({ filter: { published: false } })).map((item) => item.name), ["公開"]);
+  });
+
+  it("自訂檢查程式也不能讀到別人的資料", async () => {
+    const attempts = {
+      "沒有範圍": () => Item.findOne({ name: "公開" }),
+      "別人的範圍": () => Item.find({ ownerId: "bob" }),
+      "關閉 middleware": () => Item.find({ ownerId: "alice" }, null, { middleware: false }),
+    };
+    for (const [name, attempt] of Object.entries(attempts)) {
+      let caught;
+      peek = async () => {
+        try {
+          await attempt();
+        } catch (error) {
+          caught = error;
+        }
+        return true;
+      };
+      const created = await guard(Item, alice).create({ name: "x" });
+      peek = null;
+      await guard(Item, alice).remove(created._id);
+      assert.ok(caught instanceof GuardError, name);
+    }
+  });
+
+  it("model 重新載入後，先前載入的那一份仍可使用", async () => {
+    await mongoose.disconnect();
+    globalThis.__mongoose.promise = null;
+    const First = defineModel("GuardTestReload", { name: String });
+    defineModel("GuardTestReload", { name: String });
+    assert.equal(await guard(First, alice).count(), 0);
+  });
+
   it("無效 id 不會拋錯", async () => {
-    assert.equal(await guard(Project, alice).get("not-an-id"), null);
-    assert.equal(await guard(Project, alice).get({ $ne: null }), null);
+    assert.equal(await guard(Item, alice).get("not-an-id"), null);
+    assert.equal(await guard(Item, alice).get({ $ne: null }), null);
   });
 });

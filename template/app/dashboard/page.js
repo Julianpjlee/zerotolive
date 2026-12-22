@@ -1,19 +1,19 @@
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import Link from "next/link";
+import { CreateProjectForm, DeleteProjectButton } from "@/components/project-forms";
 import { SignOutButton } from "@/components/sign-out-button";
 import { guard } from "@/lib/db/guard";
 import { Project } from "@/lib/db/models/project";
 import { requireSession } from "@/lib/session";
-import { createProject, deleteProject } from "./actions";
 
 export const metadata = { title: "儀表板" };
 
-export default async function DashboardPage() {
+export default async function DashboardPage({ searchParams }) {
   const session = await requireSession();
-  const projects = await guard(Project, session).list();
+  const page = Math.max(Math.trunc(Number((await searchParams).page)) || 1, 1);
+  const { items: projects, hasMore } = await guard(Project, session).listPage({ page });
 
   return (
-    <main className="mx-auto grid max-w-2xl gap-8 px-6 py-12">
+    <main className="mx-auto grid max-w-2xl grid-cols-[minmax(0,1fr)] gap-8 px-6 py-12">
       <header className="flex items-center justify-between gap-4">
         <div className="min-w-0">
           <h1 className="text-2xl font-semibold">我的專案</h1>
@@ -22,27 +22,38 @@ export default async function DashboardPage() {
         <SignOutButton />
       </header>
 
-      <form action={createProject} className="flex gap-2">
-        <Input name="name" aria-label="專案名稱" placeholder="專案名稱" maxLength={80} required />
-        <Button type="submit">新增</Button>
-      </form>
+      <CreateProjectForm />
 
       {projects.length === 0 ? (
-        <p className="text-sm text-muted-foreground">還沒有專案，先新增一個吧。</p>
+        <p className="text-sm text-muted-foreground">
+          {page === 1 ? "還沒有專案，先新增一個吧。" : "這一頁沒有資料。"}
+        </p>
       ) : (
         <ul className="divide-y rounded-lg border">
           {projects.map((project) => (
             <li key={String(project._id)} className="flex items-center justify-between gap-4 px-4 py-3">
-              <span className="min-w-0 break-words">{project.name}</span>
-              <form action={deleteProject}>
-                <input type="hidden" name="id" value={String(project._id)} />
-                <Button type="submit" variant="ghost" size="sm" aria-label={`刪除 ${project.name}`}>
-                  刪除
-                </Button>
-              </form>
+              <span className="min-w-0 [overflow-wrap:anywhere]">{project.name}</span>
+              <DeleteProjectButton id={String(project._id)} name={project.name} />
             </li>
           ))}
         </ul>
+      )}
+
+      {(page > 1 || hasMore) && (
+        <nav aria-label="分頁" className="flex justify-between text-sm underline-offset-4">
+          {page > 1 ? (
+            <Link className="hover:underline" href={`/dashboard?page=${page - 1}`}>
+              上一頁
+            </Link>
+          ) : (
+            <span />
+          )}
+          {hasMore && (
+            <Link className="hover:underline" href={`/dashboard?page=${page + 1}`}>
+              下一頁
+            </Link>
+          )}
+        </nav>
       )}
     </main>
   );

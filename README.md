@@ -11,7 +11,7 @@
 
 - 兩邊各有自己的套件、設定、測試與 AI 規範，互不引用程式碼。
 - 請進入各自的資料夾安裝與執行；根目錄不安裝任何套件。
-- 網站需要顯示範本的權限層程式碼，因此保留一份自動產生的副本。修改 `template/lib/db/` 後，執行 `node scripts/sync-guard.mjs`。
+- 網站需要顯示範本的登入、權限層等程式碼，因此保留一份自動產生的副本。修改這些檔案後，執行 `node scripts/sync-guard.mjs`。
 - `node scripts/check-boundaries.mjs` 會檢查以上規則，每次推送到 GitHub 也會自動執行。
 
 ## 部署網站

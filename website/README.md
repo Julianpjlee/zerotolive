@@ -4,16 +4,17 @@
 
 ## 開發
 
-需要 Node.js 20.19 以上。
+需要 Node.js 22.12 以上。
 
 ```bash
 npm ci
 npm run dev
 npm test
 npm run build
+npm run test:browser   # 先建置，再用 Chromium 檢查；第一次需執行 npx playwright install chromium
 ```
 
-`npm run build` 會輸出到 `out/`，並產生給 AI 讀的 `llms.txt` 與 `ai/*.txt`；這幾個檔案在 `npm run dev` 時不存在。
+`npm run build` 會輸出到 `out/`，並產生給 AI 讀的 `llms.txt`、`ai/*.txt` 與 `ai/files/*.txt`；這幾個檔案在 `npm run dev` 時不存在。
 
 ## 資料夾
 
@@ -21,7 +22,8 @@ npm run build
 | --- | --- |
 | `lib/stack-config.js` | 工具清單、套件白名單、免費額度與範本文字，日常只需要改這裡 |
 | `lib/generate.js` | 選取規則與四份產出的組合邏輯 |
-| `lib/guard-source.js` | 要附給 AI 的權限層程式碼，自動產生，請勿手動修改 |
+| `lib/template-source.js` | 從零建立時要附給 AI 的範本程式碼，自動產生，請勿手動修改 |
+| `lib/email-source.js` | 不使用 Resend 時附給 AI 的寄信程式碼 |
 | `components/` | 選配區、產出區、複製按鈕、主題切換 |
 | `scripts/postbuild.mjs` | 抽出行內腳本與樣式以符合 CSP，並產生 AI 說明檔 |
 | `vercel.json` | 安全標頭與部署設定 |
@@ -32,7 +34,13 @@ npm run build
 
 - `url`：網站正式網址
 - `repoUrl`：本專案公開後的 GitHub 網址。填入後，兩個官方按鈕會啟用，安裝指令也會改為從範本開始
+- `templateRef`：使用者會拿到的範本版本。公開時請建立標籤（例如 `v1.0.0`）並填在這裡，不要一直指向 `main`；發佈新版範本時再更新
+
+公開 Repo 前，請先開啟 GitHub 的兩步驟驗證與 `main` 分支保護。
 
 ## 維護
 
 - 更新額度或套件版本時，一併修改 `SITE.verifiedAt`。
+- 要附給 AI 的範本檔案列在 `stack-config.js` 的 `ATTACHED_FILES`。清單或範本內容有變動時，在專案根目錄執行 `node scripts/sync-guard.mjs`。
+
+第三方素材的授權請見 `THIRD_PARTY_NOTICES.md`。

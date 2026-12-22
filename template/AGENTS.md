@@ -4,20 +4,33 @@
 
 ## 技術棧
 
-Next.js 16（App Router、JavaScript）、Tailwind CSS 4、shadcn/ui、MongoDB Atlas、Mongoose、Better Auth、Resend、Vercel。
+Next.js 16（App Router、JavaScript）、Tailwind CSS 4、shadcn/ui、MongoDB Atlas、Mongoose、Better Auth、Resend、Vercel，以及本文件「加選工具」列出的項目（如果有）。
 
 - 不得自行引入上述以外的套件或服務。需要時先說明理由，取得使用者同意。
-- 不使用 TypeScript。新的 UI 元件優先用 `npx shadcn@4 add <元件>` 加入。
+- 不使用 TypeScript。新的 UI 元件用 `npx shadcn@4 add <元件>` 加入，不要覆寫既有元件。它會加入 shadcn 官方的 `cn` 套件，這是允許的。
 - 這個網站使用自己的資料庫與登入，不與其他網站共用。
 
 ## 資料權限（最重要）
 
 - 業務資料的 model 一律用 `lib/db/guard.js` 的 `defineModel()` 建立，放在 `lib/db/models/`。
-- 所有讀寫一律透過 `guard(Model, session)`，`session` 來自 `requireSession()`。
+- 讀寫一律透過 `guard(Model, session)`，`session` 來自 `requireSession()`。
+- `list()` 一次最多 100 筆。算筆數用 `count()`，算合計用 `sum()`，需要更多資料用 `listPage()`。
+- 需要公開讀取（例如已發佈的文章）時，在 `defineModel()` 設定 `publicWhen`，再用 `publicReader(Model)` 讀取。讀取前先執行 `await connection()`（從 `next/server` 匯入），否則沒有密鑰時無法建置，內容也會停在部署當下。不要公開寫入。
+- `publicReader()` 不會回傳擁有者。需要顯示作者時，在資料中另存使用者同意公開的顯示名稱。
 - 不得使用 `mongoose.model()`、`Model.collection`、`mongoose.connection.db` 或原生驅動存取業務資料，這些做法會繞過權限層。
-- 需要跨使用者或管理員功能時，在 `lib/db/guard.js` 新增具名方法並補測試，不要在頁面裡繞過。
+- 其他跨使用者或管理員功能，在 `lib/db/guard.js` 新增具名方法並補測試，不要在頁面裡繞過。
 - `user`、`session`、`account`、`verification`、`rateLimit` 由 Better Auth 管理，其他程式不得直接讀寫，也不得放寬它的設定。
 - 每個 Server Action 與 Route Handler 都要自行呼叫 `requireSession()` 並驗證輸入，不能只靠頁面擋。
+- 例外：第三方服務的 Webhook 沒有登入者，改為先驗證簽章。驗證通過後，用事件中由自己寫入的使用者 id 呼叫 `guard(Model, { user: { id } })`。
+
+## 登入
+
+- 註冊只收姓名與信箱，密碼由信箱主人點開信中連結後設定。不要改成註冊時直接設定密碼，否則別人可以先用受害者的信箱註冊，再登入他的帳號。
+- 註冊與忘記密碼的回應，不得透露信箱是否已註冊。
+
+## 安全標頭
+
+- 加裝需要外部網域的工具時，只在 `next.config.mjs` 的 Content-Security-Policy 加入該工具官方文件列出的網域，不要整段移除。
 
 ## 密鑰
 
@@ -27,11 +40,17 @@ Next.js 16（App Router、JavaScript）、Tailwind CSS 4、shadcn/ui、MongoDB A
 
 ## 必須停下來問使用者
 
-登入或授權第三方服務、填寫密鑰、可能產生費用、刪除資料、部署到正式環境。
+登入或授權第三方服務、填寫密鑰、可能產生費用、刪除資料、公開 Repo、寄信給真人、部署到正式環境。
 
 ## 完成前檢查
 
-`npm test` 與 `npm run build` 都要通過。修改權限層時，另外設定 `TEST_MONGODB_URI`（專用測試資料庫）執行資料隔離測試。
+- `npm test` 與 `npm run build` 都要通過。沒有設定密鑰時也要能建置，所以連線只能在第一次使用時建立。
+- 修改權限層或登入時，另外設定 `TEST_MONGODB_URI`（專用測試資料庫），再執行 `npm test` 與 `npm run test:auth`。
+- 本機測試註冊請用 `npm run dev`，信件會印在終端機。
+
+## 升級提醒
+
+下方由 Next.js 自動加入的段落若提到升級，只告知使用者，不要自行升級。
 
 <!-- BEGIN:nextjs-agent-rules -->
 
