@@ -24,6 +24,7 @@ npm run test:browser   # 先建置，再用 Chromium 檢查；第一次需執行
 | `lib/generate.js` | 選取規則與四份產出的組合邏輯 |
 | `lib/template-source.js` | 從零建立時要附給 AI 的範本程式碼，自動產生，請勿手動修改 |
 | `lib/email-source.js` | 不使用 Resend 時附給 AI 的寄信程式碼 |
+| `lib/payment-source.js` | 選用綠界或藍新時附給 AI 的付款程式碼 |
 | `components/` | 選配區、產出區、複製按鈕、主題切換 |
 | `scripts/postbuild.mjs` | 抽出行內腳本與樣式以符合 CSP，並產生 AI 說明檔 |
 | `vercel.json` | 安全標頭與部署設定 |

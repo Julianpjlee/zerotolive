@@ -72,6 +72,7 @@ import { connectDb } from "./connect.js";
  * 1. defineModel() 建立的 model 一律帶 ownerId，且「直接呼叫」會被擋下並拋錯。
  * 2. guard(Model, session) 會自動把每次讀寫限制在登入者自己的資料。
  * 3. publicReader(Model) 只能讀取符合公開條件的資料，條件寫在 defineModel() 的 publicWhen。
+ * 4. updateVerified(Model) 給驗證過簽章的第三方通知更新單筆資料，要先在 defineModel() 設定 verifiedKey。
  *
  * 執行中的操作會記住自己的範圍；查詢條件沒有包含這個範圍時，一樣會被擋下。
  *
@@ -81,6 +82,7 @@ import { connectDb } from "./connect.js";
 // 放在 globalThis：開發模式重新載入這個檔案時，新舊 model 才會共用同一份狀態。
 const scopeStorage = (globalThis.__guardScope ??= new AsyncLocalStorage());
 const PUBLIC_WHEN = Symbol.for("guard.publicWhen");
+const VERIFIED_KEY = Symbol.for("guard.verifiedKey");
 const GUARDED = Symbol.for("guard.guarded");
 
 const FILTER_HOOKS = [
@@ -159,8 +161,10 @@ function lock(target, names, check) {
 
 /**
  * publicWhen：選填，例如 { published: true }。設定後才能用 publicReader() 公開讀取符合條件的資料。
+ * verifiedKey：選填，例如 "orderNo"。值不重複的欄位，設定後才能用 updateVerified() 更新。
  */
-export function defineModel(name, definition, { publicWhen } = {}) {
+export function defineModel(name, definition, { publicWhen, verifiedKey } = {}) {
+  if (verifiedKey && !definition[verifiedKey]?.unique) throw new GuardError(\`\${verifiedKey} 必須設定 unique: true\`);
   if (mongoose.models[name] && process.env.NODE_ENV === "production") return mongoose.models[name];
 
   const schema = new mongoose.Schema(
@@ -186,6 +190,7 @@ export function defineModel(name, definition, { publicWhen } = {}) {
   const Model = mongoose.model(name, schema, undefined, { overwriteModels: true });
   Model[GUARDED] = true;
   Model[PUBLIC_WHEN] = publicWhen;
+  Model[VERIFIED_KEY] = verifiedKey;
   lock(Model, BLOCKED_STATICS, () => {
     throw directAccess();
   });
@@ -352,11 +357,26 @@ export function publicReader(Model) {
   }
   return reader(Model, { ...publicWhen }, { ownerId: 0 }).methods;
 }
+
+// 給第三方通知（例如付款結果）使用，因為通知沒有登入者。呼叫前一定要先驗證簽章。
+// 只會更新一筆完全符合 match 的資料，不回傳內容。沒有符合時回傳 false，
+// 所以把目前狀態放進 match，同一則通知重複送達也只會生效一次。
+export async function updateVerified(Model, match, data) {
+  assertGuarded(Model);
+  const key = Model[VERIFIED_KEY];
+  if (!key) throw new GuardError("這個 model 沒有設定 verifiedKey");
+  const scope = filterFields(Model, match);
+  if (typeof scope[key] !== "string" || !scope[key]) throw new GuardError(\`match 必須包含 \${key}\`);
+  const $set = plainFields(data, { allowArray: true });
+  await connectDb();
+  const result = await scopeStorage.run(scope, () => Model.updateOne(scope, { $set }, { runValidators: true }).exec());
+  return result.matchedCount === 1;
+}
 `,
   "tests/guard.test.js": `import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import mongoose from "mongoose";
-import { defineModel, guard, GuardError, publicReader } from "../lib/db/guard.js";
+import { defineModel, guard, GuardError, publicReader, updateVerified } from "../lib/db/guard.js";
 
 // 測試專用的 model，與網站的業務資料無關；換掉 lib/db/models/ 的範例不會影響這裡。
 let peek = null;
@@ -380,6 +400,11 @@ const Item = defineModel(
   { publicWhen: { published: true } },
 );
 const Private = defineModel("GuardTestPrivate", { name: String });
+const Ticket = defineModel(
+  "GuardTestTicket",
+  { code: { type: String, unique: true }, status: { type: String, enum: ["open", "done"], default: "open" }, note: String },
+  { verifiedKey: "code" },
+);
 
 const alice = { user: { id: "alice" } };
 const bob = { user: { id: "bob" } };
@@ -483,6 +508,22 @@ describe("繞過權限層會被擋下（不需要資料庫）", () => {
   });
 });
 
+describe("第三方通知的更新入口（不需要資料庫）", () => {
+  it("沒有設定 verifiedKey，或欄位可能重複時不能使用", async () => {
+    await assert.rejects(updateVerified(Item, { name: "x" }, { amount: 1 }), GuardError);
+    assert.throws(() => defineModel("GuardTestLoose", { code: String }, { verifiedKey: "code" }), GuardError);
+  });
+  it("一定要指定單筆資料，而且不能改擁有者或使用查詢運算子", async () => {
+    for (const match of [{}, { status: "open" }, { code: "" }, { code: undefined }, { code: { $ne: null } }, { code: ["a"] }]) {
+      await assert.rejects(updateVerified(Ticket, match, { status: "done" }), GuardError);
+    }
+    await assert.rejects(updateVerified(Ticket, { code: "a", typo: 1 }, { status: "done" }), GuardError);
+    for (const data of [{ ownerId: "bob" }, { $set: { ownerId: "bob" } }, { status: { $ne: 1 } }]) {
+      await assert.rejects(updateVerified(Ticket, { code: "a" }, data), GuardError);
+    }
+  });
+});
+
 describe("資料隔離（需要 TEST_MONGODB_URI）", { skip: !databaseUri }, () => {
   const clear = async () => {
     for (const session of [alice, bob]) {
@@ -571,6 +612,19 @@ describe("資料隔離（需要 TEST_MONGODB_URI）", { skip: !databaseUri }, ()
       await guard(Item, alice).remove(created._id);
       assert.ok(caught instanceof GuardError, name);
     }
+  });
+
+  it("第三方通知只更新符合的那一筆，同時送達也只生效一次", async () => {
+    const mine = await guard(Ticket, alice).create({ code: "alice-1" });
+    const theirs = await guard(Ticket, bob).create({ code: "bob-1" });
+    const attempts = [1, 2, 3, 4].map(() => updateVerified(Ticket, { code: "alice-1", status: "open" }, { status: "done" }));
+    assert.equal((await Promise.all(attempts)).filter(Boolean).length, 1);
+    assert.equal((await guard(Ticket, alice).get(mine._id)).status, "done");
+    assert.equal((await guard(Ticket, bob).get(theirs._id)).status, "open");
+    assert.equal(await updateVerified(Ticket, { code: "none" }, { status: "done" }), false);
+    await assert.rejects(updateVerified(Ticket, { code: "bob-1" }, { status: "typo" }));
+    await guard(Ticket, alice).remove(mine._id);
+    await guard(Ticket, bob).remove(theirs._id);
   });
 
   it("model 重新載入後，先前載入的那一份仍可使用", async () => {
