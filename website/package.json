@@ -1,12 +1,11 @@
 {
-  "name": "zerotolive",
+  "name": "zerotolive-website",
   "version": "0.1.0",
   "private": true,
   "scripts": {
     "dev": "next dev",
     "build": "next build && node scripts/postbuild.mjs",
-    "test": "node --test tests/*.test.js",
-    "sync:guard": "node scripts/sync-guard.mjs"
+    "test": "node --test tests/*.test.js"
   },
   "dependencies": {
     "class-variance-authority": "^0.7.1",

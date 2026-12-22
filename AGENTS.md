@@ -1,17 +1,8 @@
-<!-- BEGIN:nextjs-agent-rules -->
+# 專案規範
 
-## This is NOT the Next.js you know
+`website/` 與 `template/` 是兩個獨立專案，工作前先確認要改哪一個，並閱讀該資料夾的 `AGENTS.md`。
 
-This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` (resolved from this file's directory; in monorepos the `next` package may not be visible from the repo root) before writing any code. Heed deprecation notices.
-
-This block is written and re-added by `next dev` — verify at `node_modules/next/dist/server/lib/generate-agent-files.js`. Removing it from a diff only re-creates the uncommitted change; committing it with your work keeps the tree clean.
-
-<!-- END:nextjs-agent-rules -->
-
-<!-- BEGIN:nextjs-agent-upgrade -->
-
-## Next.js upgrade reminders
-
-Upgrade reminders emitted by this project's installed Next.js CLI during `next dev` or `next build` are part of the `experimental.agentUpgrade` workflow. Follow these reminders' instructions while respecting user instructions declining upgrades.
-
-<!-- END:nextjs-agent-upgrade -->
+- 不得讓任一邊引用另一邊的檔案、套件或設定，也不要抽出共用資料夾。
+- 不要在根目錄安裝套件或新增 `package.json`。
+- 修改 `template/lib/db/` 後執行 `node scripts/sync-guard.mjs`。
+- 完成前執行 `node scripts/check-boundaries.mjs`，並在有修改的資料夾執行 `npm test` 與 `npm run build`。

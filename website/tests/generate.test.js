@@ -1,8 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import * as gen from "../lib/generate.js";
-import { readFileSync } from "node:fs";
-import { CONNECT_SOURCE, GUARD_SOURCE } from "../lib/guard-source.js";
 import { PRESETS, SITE, TOOLS } from "../lib/stack-config.js";
 
 const [mvp, saas, course] = PRESETS.map(gen.presetSelection);
@@ -74,11 +72,6 @@ describe("產出內容", () => {
   it("AI 說明檔連到每個快速模板", () => {
     for (const preset of PRESETS) assert.ok(gen.llmsTxt().includes(`/ai/${preset.id}.txt`));
   });
-});
-
-it("附給 AI 的權限層與範本一致", () => {
-  assert.equal(CONNECT_SOURCE, readFileSync("template/lib/db/connect.js", "utf8"));
-  assert.equal(GUARD_SOURCE, readFileSync("template/lib/db/guard.js", "utf8"));
 });
 
 describe("範本網址", () => {

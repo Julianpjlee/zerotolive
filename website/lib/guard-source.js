@@ -1,4 +1,4 @@
-// 由 template/lib/db 同步而來，執行 npm run sync:guard 更新，請勿手動修改。
+// 自動產生，請勿手動修改。更新方式：在專案根目錄執行 node scripts/sync-guard.mjs
 export const CONNECT_SOURCE = `import mongoose from "mongoose";
 
 // 快取連線：serverless 會重複載入模組，M0 免費叢集最多只有 500 條連線。

@@ -1,40 +1,19 @@
 # ZeroToLive
 
-勾選網站需要的功能，取得免費技術棧的安裝指令、環境變數、部署清單，以及可以直接貼給 AI 的完整指示。純靜態網站，不收集資料，也不提供下載。
+這個 Repo 放了兩個互相獨立的專案：
 
-## 開發
+| 資料夾 | 是什麼 | 誰會用到 |
+| --- | --- | --- |
+| [`website/`](website/) | ZeroToLive 網站：介紹、選配、產生給 AI 的指示 | 只有維護者 |
+| [`template/`](template/) | 免費網站範本：登入、資料庫、寄信都已接好 | 使用者與 AI 會複製這個資料夾 |
 
-需要 Node.js 20.19 以上。
+## 界線
 
-```bash
-npm ci
-npm run dev
-npm test
-npm run build
-```
+- 兩邊各有自己的套件、設定、測試與 AI 規範，互不引用程式碼。
+- 請進入各自的資料夾安裝與執行；根目錄不安裝任何套件。
+- 網站需要顯示範本的權限層程式碼，因此保留一份自動產生的副本。修改 `template/lib/db/` 後，執行 `node scripts/sync-guard.mjs`。
+- `node scripts/check-boundaries.mjs` 會檢查以上規則，每次推送到 GitHub 也會自動執行。
 
-`npm run build` 會輸出到 `out/`，並產生給 AI 讀的 `llms.txt` 與 `ai/*.txt`；這幾個檔案在 `npm run dev` 時不存在。
+## 部署網站
 
-## 資料夾
-
-| 位置 | 用途 |
-| --- | --- |
-| `lib/stack-config.js` | 工具清單、套件白名單、免費額度與範本文字，日常只需要改這裡 |
-| `lib/generate.js` | 選取規則與四份產出的組合邏輯 |
-| `lib/guard-source.js` | 權限層原始碼，由 `template/` 同步而來 |
-| `template/` | 免費網站範本，可獨立執行；使用者與 AI 只會複製這個資料夾 |
-| `components/` | 選配區、產出區、複製按鈕、主題切換 |
-| `scripts/postbuild.mjs` | 抽出行內腳本與樣式以符合 CSP，並產生 AI 說明檔 |
-| `vercel.json` | 安全標頭與部署設定 |
-
-## 上線設定
-
-在 `lib/stack-config.js` 的 `SITE` 填入：
-
-- `url`：網站正式網址
-- `repoUrl`：本專案公開後的 GitHub 網址。填入後，兩個官方按鈕會啟用，安裝指令也會改為從 `template/` 開始
-
-## 維護
-
-- 更新額度或套件版本時，一併修改 `SITE.verifiedAt`。
-- 修改 `template/lib/db/` 後，執行 `npm run sync:guard`。
+在 Vercel 匯入這個 Repo 時，把 Root Directory 設為 `website`。

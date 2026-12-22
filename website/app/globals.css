@@ -1,6 +1,5 @@
 @import "tailwindcss";
 @import "tw-animate-css";
-@source not "../template";
 
 /* 預設跟隨系統；按下切換鈕後以 data-theme 為準（只存在頁面記憶體）。 */
 @custom-variant dark {
