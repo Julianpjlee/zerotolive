@@ -304,8 +304,11 @@ export async function updateVerified(Model, match, data) {
   const scope = filterFields(Model, match);
   if (typeof scope[key] !== "string" || !scope[key]) throw new GuardError(`match 必須包含 ${key}`);
   const $set = plainFields(data, { allowArray: true });
+  const immutable = Object.values(Model.schema.paths).filter((path) => path.options.immutable).map((path) => path.path);
   for (const field of Object.keys($set)) {
-    if (field === key || Model.schema.path(field)?.options.immutable) throw new GuardError(`不可修改 ${field}`);
+    if ([key, ...immutable].some((path) => path === field || path.startsWith(`${field}.`))) {
+      throw new GuardError(`不可修改 ${field}`);
+    }
   }
   await connectDb();
   const result = await scopeStorage.run(scope, () => Model.updateOne(scope, { $set }, { runValidators: true }).exec());
