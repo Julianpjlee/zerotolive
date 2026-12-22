@@ -36,14 +36,17 @@ Vercel Hobby 方案僅限個人非商業用途，收費產品請使用 Pro。
 
 ## 自行架站
 
-- 填寫 `BETTER_AUTH_URL`。
+- 填寫 `BETTER_AUTH_URL`，沒有填寫時不會寄出註冊信與重設密碼信。
+- 只保留一個正式網址，把 `www.`（或沒有 `www.` 的網址）轉址過去，否則 Google 登入會失敗。
 - 登入次數限制依 `x-forwarded-for` 判斷來源。請讓反向代理覆寫這個標頭，不要直接轉送訪客傳來的值，否則限制可以被繞過。
 
 ## 換成你的網站
 
 更換 `package.json` 的名稱、`app/layout.js` 的標題與說明、`app/page.js` 的內容、`app/favicon.ico`，以及這份 README。
 
-在 `lib/db/models/` 用 `defineModel()` 建立 model，再透過 `guard(Model, session)` 讀寫。可參考 `project.js` 與 `app/dashboard/`，不需要時可以直接刪除這個範例。
+在 `lib/db/models/` 用 `defineModel()` 建立 model，再透過 `guard(Model, session)` 讀寫。可參考 `project.js` 與 `app/dashboard/`，不需要時可以刪除 `project.js`、`components/project-forms.js` 與 `app/dashboard/` 的內容。登入後會前往 `/dashboard`，請保留這一頁，或同步修改 `components/auth-form.js` 的兩處網址。
+
+公開頁面使用 `publicReader()` 讀取前，先執行 `await connection()`（從 `next/server` 匯入），內容才會即時更新。
 
 ## 測試
 
@@ -52,7 +55,12 @@ npm test            # 權限層
 npm run test:auth   # 啟動網站，走完註冊、設定密碼與登入
 ```
 
-資料隔離測試與登入測試需要設定 `TEST_MONGODB_URI`，請使用專用的測試資料庫。
+資料隔離測試與登入測試需要設定 `TEST_MONGODB_URI`，請使用專用的測試資料庫，並先關閉 `npm run dev`：
+
+```bash
+TEST_MONGODB_URI="..." npm test                       # macOS、Linux
+$env:TEST_MONGODB_URI="..."; npm test                 # Windows PowerShell
+```
 
 ## 授權
 

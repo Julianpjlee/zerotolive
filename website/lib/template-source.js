@@ -27,6 +27,8 @@ const securityHeaders = [
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   poweredByHeader: false,
+  // 開發時也能用 127.0.0.1 開啟。
+  allowedDevOrigins: ["127.0.0.1"],
   // Tailwind CSS 4 需要這段設定，請勿刪除。
   turbopack: {
     root: import.meta.dirname,
@@ -72,11 +74,14 @@ import { connectDb } from "./connect.js";
  * 3. publicReader(Model) 只能讀取符合公開條件的資料，條件寫在 defineModel() 的 publicWhen。
  *
  * 執行中的操作會記住自己的範圍；查詢條件沒有包含這個範圍時，一樣會被擋下。
+ *
+ * 這一層防止寫程式時漏加條件，不能阻擋刻意繞過的程式碼，
+ * 例如 Model.collection、Model.db 或 mongoose.connection，請不要使用。
  */
 // 放在 globalThis：開發模式重新載入這個檔案時，新舊 model 才會共用同一份狀態。
 const scopeStorage = (globalThis.__guardScope ??= new AsyncLocalStorage());
 const PUBLIC_WHEN = Symbol.for("guard.publicWhen");
-const DEFINITION = Symbol.for("guard.definition");
+const GUARDED = Symbol.for("guard.guarded");
 
 const FILTER_HOOKS = [
   "find",
@@ -98,13 +103,23 @@ const BLOCKED_STATICS = [
   "aggregate",
   "bulkSave",
   "bulkWrite",
+  "discriminator",
   "estimatedDocumentCount",
+  "hydrate",
   "insertMany",
   "watch",
   "where",
   "$where",
 ];
-const CHECKED_STATICS = [...FILTER_HOOKS, "findById", "findByIdAndUpdate", "findByIdAndDelete", "exists"];
+const CHECKED_STATICS = [
+  ...FILTER_HOOKS,
+  "create",
+  "exists",
+  "findById",
+  "findByIdAndDelete",
+  "findByIdAndUpdate",
+  "insertOne",
+];
 
 export class GuardError extends Error {
   constructor(message) {
@@ -142,20 +157,13 @@ function lock(target, names, check) {
   }
 }
 
-const describe = (definition, options) =>
-  JSON.stringify([definition, options], (_, value) =>
-    typeof value === "function" || value instanceof RegExp ? String(value) : value,
-  );
-
 /**
  * publicWhen：選填，例如 { published: true }。設定後才能用 publicReader() 公開讀取符合條件的資料。
  */
 export function defineModel(name, definition, { publicWhen } = {}) {
-  const signature = describe(definition, { publicWhen });
-  const existing = mongoose.models[name];
-  if (existing) {
-    if (existing[DEFINITION] === signature || process.env.NODE_ENV === "production") return existing;
-    // 開發時改了欄位：移除舊的 model 再重新建立，不必重啟伺服器。
+  if (mongoose.models[name]) {
+    if (process.env.NODE_ENV === "production") return mongoose.models[name];
+    // 開發時會因為存檔而重新執行：移除舊的 model 再建立，修改欄位後不必重啟伺服器。
     mongoose.deleteModel(name);
   }
 
@@ -178,7 +186,7 @@ export function defineModel(name, definition, { publicWhen } = {}) {
   });
 
   const Model = mongoose.model(name, schema);
-  Model[DEFINITION] = signature;
+  Model[GUARDED] = true;
   Model[PUBLIC_WHEN] = publicWhen;
   lock(Model, BLOCKED_STATICS, () => {
     throw directAccess();
@@ -211,7 +219,29 @@ function plainFields(input, { allowArray = false } = {}) {
 }
 
 function assertGuarded(Model) {
-  if (!Model?.[DEFINITION]) throw new GuardError("model 必須用 defineModel() 建立");
+  if (!Model?.[GUARDED]) throw new GuardError("model 必須用 defineModel() 建立");
+}
+
+const hasField = (Model, field) => Object.hasOwn(Model.schema.paths, field);
+
+// 查詢條件只能使用 model 裡有的欄位，打錯字時會拋錯，不會變成沒有條件。
+function filterFields(Model, filter) {
+  const fields = plainFields(filter);
+  for (const field of Object.keys(fields)) {
+    if (!hasField(Model, field)) throw new GuardError(\`沒有這個欄位：\${field}\`);
+  }
+  return fields;
+}
+
+function sortFields(Model, sort, projection) {
+  const fields = {};
+  for (const [field, direction] of Object.entries(sort)) {
+    if (!hasField(Model, field) || projection?.[field] === 0) throw new GuardError(\`不可用 \${field} 排序\`);
+    if (direction !== 1 && direction !== -1) throw new GuardError("排序方向只能是 1 或 -1");
+    fields[field] = direction;
+  }
+  // 最後固定用 _id 排序，換頁時才不會漏掉或重複。
+  return "_id" in fields ? fields : { ...fields, _id: -1 };
 }
 
 const idFilter = (id) => {
@@ -227,13 +257,13 @@ function reader(Model, scope, projection) {
   };
 
   const fetchPage = async ({ filter, sort = { createdAt: -1 }, limit = 50, page = 1 } = {}) => {
-    const where = { ...plainFields(filter), ...scope };
+    const where = { ...filterFields(Model, filter), ...scope };
+    const order = sortFields(Model, sort, projection);
     const size = Math.min(Math.max(Math.trunc(Number(limit)) || 50, 1), 100);
     const index = Math.max(Math.trunc(Number(page)) || 1, 1);
-    // 加上 _id 排序，換頁時才不會漏掉或重複。
     const items = await run(() =>
       Model.find(where, projection)
-        .sort({ ...sort, _id: -1 })
+        .sort(order)
         .skip((index - 1) * size)
         .limit(size + 1)
         .lean()
@@ -258,13 +288,14 @@ function reader(Model, scope, projection) {
         return byId ? run(() => Model.findOne({ ...byId, ...scope }, projection).lean().exec()) : null;
       },
       count: async (filter) => {
-        const where = { ...plainFields(filter), ...scope };
+        const where = { ...filterFields(Model, filter), ...scope };
         return run(() => Model.countDocuments(where).exec());
       },
     },
   };
 }
 
+// create() 與 update() 只接受單純的值與單純值的陣列；巢狀物件請拆成多個欄位或另一個 model。
 export function guard(Model, session) {
   assertGuarded(Model);
   const ownerId = session?.user?.id;
@@ -277,8 +308,10 @@ export function guard(Model, session) {
     ...methods,
     // 合計所有符合條件的資料，不受 100 筆限制。
     sum: async (field, filter) => {
-      if (Model.schema.path(field)?.instance !== "Number") throw new GuardError(\`\${field} 不是數字欄位\`);
-      const where = { ...plainFields(filter), ...scope };
+      if (!hasField(Model, field) || field.includes(".") || Model.schema.path(field).instance !== "Number") {
+        throw new GuardError(\`\${field} 不是可以合計的數字欄位\`);
+      }
+      const where = { ...filterFields(Model, filter), ...scope };
       return run(async () => {
         let total = 0;
         for await (const item of Model.find(where, { [field]: 1 }).lean().cursor()) total += item[field] ?? 0;
@@ -362,6 +395,10 @@ describe("繞過權限層會被擋下（不需要資料庫）", () => {
   const id = new mongoose.Types.ObjectId();
   const off = { middleware: false };
   const directCalls = {
+    hydrate: () => Item.hydrate({ _id: id, ownerId: "x" }),
+    discriminator: () => Item.discriminator("GuardTestChild", new mongoose.Schema({})),
+    "create（關閉 middleware）": () => Item.create([{ name: "x", ownerId: "x" }], off),
+    "insertOne（關閉 middleware）": () => Item.insertOne({ name: "x", ownerId: "x" }, off),
     find: () => Item.find(),
     findOne: () => Item.findOne(),
     findById: () => Item.findById(id),
@@ -429,6 +466,23 @@ describe("繞過權限層會被擋下（不需要資料庫）", () => {
     await assert.rejects(items.update(id, { ownerId: "bob" }), GuardError);
     await assert.rejects(items.sum("name"), GuardError);
   });
+
+  it("拒絕不存在的欄位與不合法的排序", async () => {
+    const items = guard(Item, alice);
+    for (const field of ["nmae", "constructor", "toString"]) {
+      await assert.rejects(items.count({ [field]: "x" }), GuardError);
+      await assert.rejects(items.list({ sort: { [field]: 1 } }), GuardError);
+    }
+    await assert.rejects(items.list({ sort: { name: { $meta: "textScore" } } }), GuardError);
+    await assert.rejects(publicReader(Item).list({ sort: { ownerId: 1 } }), GuardError);
+  });
+
+  it("可以重複使用同一個 Schema，重新定義時採用新欄位", () => {
+    const Part = new mongoose.Schema({ label: String });
+    defineModel("GuardTestParts", { parts: [Part] });
+    const Again = defineModel("GuardTestParts", { parts: [Part], note: String });
+    assert.ok(Again.schema.path("note"));
+  });
 });
 
 describe("資料隔離（需要 TEST_MONGODB_URI）", { skip: !databaseUri }, () => {
@@ -483,6 +537,8 @@ describe("資料隔離（需要 TEST_MONGODB_URI）", { skip: !databaseUri }, ()
     const second = await items.listPage({ limit: 100, page: 2 });
     assert.deepEqual([first.items.length, first.hasMore], [100, true]);
     assert.deepEqual([second.items.length, second.hasMore], [3, false]);
+    const ids = (await items.list({ limit: 3, sort: { _id: 1 } })).map((item) => String(item._id));
+    assert.deepEqual(ids, [...ids].sort());
     assert.equal(new Set([...first.items, ...second.items].map((item) => String(item._id))).size, 103);
   });
 
@@ -537,9 +593,13 @@ import { isEmailEnabled, sendEmail } from "./email";
 
 const NAME_MAX = 80;
 const LINK_MINUTES = 60;
+const SIGN_UP_FIELDS = ["name", "email", "password"];
 
 const https = (host) => (host ? \`https://\${host}\` : undefined);
 const isLocal = (url) => /^https?:\\/\\/(localhost|127\\.0\\.0\\.1)(:\\d+)?\\/?$/.test(url ?? "");
+
+// 正式網站卻沒有設定網址時，只有本機可以寄信，避免寄出打不開的連結。
+const isLocalRequest = (headers) => isLocal(\`http://\${headers?.get("host")}\`);
 
 // 同時接受有 www 與沒有 www 的網址。
 function withWww(url) {
@@ -606,8 +666,15 @@ const beforeAuth = createAuthMiddleware(async (ctx) => {
   if (needsEmail && !isEmailEnabled()) {
     throw new APIError("SERVICE_UNAVAILABLE", { code: "EMAIL_NOT_CONFIGURED", message: "Email is not configured" });
   }
+  if (needsEmail && typeof siteUrls().baseURL !== "string" && !isLocalRequest(ctx.headers)) {
+    throw new APIError("FORBIDDEN", { code: "INVALID_ORIGIN", message: "BETTER_AUTH_URL is not configured" });
+  }
   if (ctx.path !== "/sign-up/email") return;
 
+  // Better Auth 會合併原本的內容，所以多餘的欄位要直接拒絕，不能只是忽略。
+  if (Object.keys(ctx.body ?? {}).some((key) => !SIGN_UP_FIELDS.includes(key))) {
+    throw new APIError("BAD_REQUEST", { code: "INVALID_FIELDS", message: "Unexpected fields" });
+  }
   const name = typeof ctx.body?.name === "string" ? ctx.body.name.trim() : "";
   if (!name || name.length > NAME_MAX) {
     throw new APIError("BAD_REQUEST", { code: "INVALID_NAME", message: "Invalid name" });
@@ -619,36 +686,45 @@ const beforeAuth = createAuthMiddleware(async (ctx) => {
 });
 
 const afterAuth = createAuthMiddleware(async (ctx) => {
-  if (ctx.path !== "/sign-up/email" || ctx.context.returned instanceof Error) return;
+  if (ctx.path !== "/sign-up/email") return;
+  const { returned, internalAdapter, baseURL } = ctx.context;
+  // 同一個新信箱同時送出多次時，後面幾次會建立失敗；帳號其實已存在，照一般流程處理才不會洩漏差異。
+  const isDuplicate = returned?.body?.code === "FAILED_TO_CREATE_USER";
+  if (returned instanceof Error && !isDuplicate) return;
 
-  const { internalAdapter, baseURL } = ctx.context;
   const found = await internalAdapter.findUserByEmail(ctx.body.email.toLowerCase());
-  if (found?.user) {
-    const token = randomBytes(24).toString("base64url");
-    await internalAdapter.createVerificationValue({
-      identifier: \`reset-password:\${token}\`,
-      value: found.user.id,
-      expiresAt: new Date(Date.now() + LINK_MINUTES * 60_000),
-    });
-    try {
-      // 新信箱與已註冊的信箱都會寄信並等待結果，所以寄送失敗可以如實回報。
-      await sendEmail({
-        to: found.user.email,
-        subject: "設定密碼並啟用帳號",
-        text: [
-          "有人用這個信箱申請帳號。如果是你，請點以下連結設定密碼，完成後就能登入：",
-          passwordLink(new URL(baseURL).origin, token),
-          \`連結 \${LINK_MINUTES} 分鐘內有效。如果你已經有帳號，這個連結會重設密碼。\`,
-          "不是你本人申請的話，請忽略這封信，不要點連結。",
-        ].join("\\n\\n"),
-      });
-    } catch (error) {
-      console.error("註冊信寄送失敗", error);
-      throw new APIError("BAD_GATEWAY", { code: "EMAIL_SEND_FAILED", message: "Failed to send email" });
-    }
+  if (!found?.user) {
+    console.error("註冊後找不到帳號");
+    throw new APIError("INTERNAL_SERVER_ERROR", { code: "SIGN_UP_FAILED", message: "Failed to sign up" });
   }
-  // 不論信箱是否已註冊，都回傳相同內容。
-  return ctx.json({ status: true });
+  // 還沒驗證的帳號可能是別人先建立的，名稱以最近一次填寫的為準。
+  if (!found.user.emailVerified && found.user.name !== ctx.body.name) {
+    await internalAdapter.updateUser(found.user.id, { name: ctx.body.name });
+  }
+  const token = randomBytes(24).toString("base64url");
+  await internalAdapter.createVerificationValue({
+    identifier: \`reset-password:\${token}\`,
+    value: found.user.id,
+    expiresAt: new Date(Date.now() + LINK_MINUTES * 60_000),
+  });
+  try {
+    // 新信箱與已註冊的信箱都會寄信並等待結果，所以寄送失敗可以如實回報。
+    await sendEmail({
+      to: found.user.email,
+      subject: "設定密碼並啟用帳號",
+      text: [
+        "有人用這個信箱申請帳號。如果是你，請點以下連結設定密碼，完成後就能登入：",
+        passwordLink(new URL(baseURL).origin, token),
+        \`連結 \${LINK_MINUTES} 分鐘內有效。如果你已經有帳號，這個連結會重設密碼。\`,
+        "不是你本人申請的話，請忽略這封信，不要點連結。",
+      ].join("\\n\\n"),
+    });
+  } catch (error) {
+    console.error("註冊信寄送失敗", error);
+    throw new APIError("BAD_GATEWAY", { code: "EMAIL_SEND_FAILED", message: "Failed to send email" });
+  }
+  // 不論信箱是否已註冊，都回傳相同內容。直接回傳 Response，才不會沿用建立失敗時的狀態碼。
+  return Response.json({ status: true });
 });
 
 async function createAuth() {
@@ -672,7 +748,8 @@ async function createAuth() {
       },
     },
     advanced: {
-      // Vercel 會覆寫這個標頭，訪客無法偽造。自行架站請看 README 的說明。
+      // Vercel 會覆寫這個標頭，訪客無法偽造。自行架站時，請讓反向代理覆寫 x-forwarded-for，
+      // 不要轉送訪客傳來的值，否則登入次數限制可以被繞過。
       ipAddress: { ipAddressHeaders: VERCEL ? ["x-vercel-forwarded-for"] : ["x-forwarded-for"] },
     },
     onAPIError: { errorURL: "/sign-in" },
@@ -681,7 +758,7 @@ async function createAuth() {
       requireEmailVerification: true,
       revokeSessionsOnPasswordReset: true,
       resetPasswordTokenExpiresIn: LINK_MINUTES * 60,
-      // 只有已註冊的信箱才會寄信，所以放到回應之後，避免從回應時間猜出信箱是否註冊。
+      // 只有已註冊的信箱才會寄信，所以放到回應之後，減少回應時間的差異。
       sendResetPassword: async ({ user, url, token }) => {
         after(() =>
           sendEmail({
@@ -709,7 +786,8 @@ async function createAuth() {
       },
     },
     account: {
-      // 未驗證的帳號沒有人知道密碼，因此信箱主人用 Google 登入時可以安全接手。
+      // 依上面的註冊流程，未驗證的帳號沒有人知道密碼，因此信箱主人用 Google 登入時可以安全接手。
+      // 如果資料庫裡有用其他方式建立的未驗證帳號，請先刪除那些帳號。
       accountLinking: { requireLocalEmailVerified: false },
     },
     socialProviders:
@@ -748,6 +826,7 @@ export const authClient = createAuthClient();
   INVALID_EMAIL_OR_PASSWORD: "信箱或密碼不正確。如果還沒設定密碼，請用「忘記密碼」重新取得連結",
   EMAIL_NOT_VERIFIED: "信箱尚未驗證，請用「忘記密碼」重新取得連結",
   INVALID_EMAIL: "信箱格式不正確",
+  VALIDATION_ERROR: "內容格式不正確，請檢查信箱",
   INVALID_NAME: "請填寫名稱，最多 80 個字",
   PASSWORD_TOO_SHORT: "密碼至少需要 8 個字元",
   PASSWORD_TOO_LONG: "密碼最多 128 個字元",
@@ -761,7 +840,16 @@ export const authClient = createAuthClient();
 export const authMessage = (error) =>
   error.status === 429
     ? "嘗試次數太多，請等一分鐘再試"
-    : (MESSAGES[error.code] ?? "操作失敗，請稍後再試");
+    : (MESSAGES[error.code] ?? (error.status >= 500 ? MESSAGES.AUTH_UNAVAILABLE : "操作失敗，請稍後再試"));
+
+// 送出登入相關請求；斷線時也回傳 error，畫面才不會一直停在「處理中」。
+export async function authRequest(send) {
+  try {
+    return await send();
+  } catch {
+    return { error: { code: "AUTH_UNAVAILABLE" } };
+  }
+}
 
 // Google 登入失敗時，Better Auth 會帶著 ?error= 回到登入頁。
 export const signInNotice = (code) => {
@@ -790,14 +878,12 @@ export async function requireSession() {
   "app/api/auth/[...all]/route.js": `import { getAuth } from "@/lib/auth";
 
 async function handler(request) {
-  let auth;
   try {
-    auth = await getAuth();
+    return await (await getAuth()).handler(request);
   } catch (error) {
-    console.error("登入服務無法啟動", error);
+    console.error("登入服務無法使用", error);
     return Response.json({ code: "AUTH_UNAVAILABLE", message: "Service unavailable" }, { status: 503 });
   }
-  return auth.handler(request);
 }
 
 export { handler as GET, handler as POST };
@@ -810,54 +896,70 @@ import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/field";
 import { authClient } from "@/lib/auth-client";
-import { authMessage } from "@/lib/auth-messages";
+import { authMessage, authRequest } from "@/lib/auth-messages";
 
 export function AuthForm({ mode, googleEnabled, emailEnabled = true, notice = "" }) {
   const isSignUp = mode === "sign-up";
   const router = useRouter();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState(notice);
-  const [sentTo, setSentTo] = useState("");
+  const [sent, setSent] = useState(null);
 
   async function submit(event) {
     event.preventDefault();
-    const { name, email, password } = Object.fromEntries(new FormData(event.currentTarget));
+    const fields = Object.fromEntries(new FormData(event.currentTarget));
+    if (isSignUp) return sendSignUp(fields);
+
     setPending(true);
     setError("");
+    const { error } = await authRequest(() => authClient.signIn.email(fields));
+    setPending(false);
+    if (error) return setError(authMessage(error));
+    router.push("/dashboard");
+    router.refresh();
+  }
 
-    // 註冊時不收密碼：密碼由信箱主人點開信中連結後設定。
-    const { error } = isSignUp
-      ? await authClient.$fetch("/sign-up/email", { method: "POST", body: { name, email, password: "" } })
-      : await authClient.signIn.email({ email, password });
-
+  // 註冊時不收密碼：密碼由信箱主人點開信中連結後設定。
+  async function sendSignUp({ name, email }) {
+    setPending(true);
+    setError("");
+    const { error } = await authRequest(() =>
+      authClient.$fetch("/sign-up/email", { method: "POST", body: { name, email, password: "" } }),
+    );
     setPending(false);
     if (error) setError(authMessage(error));
-    else if (isSignUp) setSentTo(email);
-    else {
-      router.push("/dashboard");
-      router.refresh();
-    }
+    else setSent({ name, email, times: (sent?.times ?? 0) + 1 });
   }
 
   async function signInWithGoogle() {
     setError("");
-    const { error } = await authClient.signIn.social({
-      provider: "google",
-      callbackURL: "/dashboard",
-      errorCallbackURL: "/sign-in",
-    });
+    const { error } = await authRequest(() =>
+      authClient.signIn.social({
+        provider: "google",
+        callbackURL: "/dashboard",
+        errorCallbackURL: "/sign-in",
+      }),
+    );
     if (error) setError(authMessage(error));
   }
 
-  if (sentTo) {
+  if (sent) {
     return (
       <div className="grid gap-4 text-sm">
         <p role="status" className="break-words">
-          已寄信到 {sentTo}。請點信中的連結設定密碼，完成後就能登入。
+          {sent.times > 1 ? "已重新寄信到" : "已寄信到"} {sent.email}。請點信中的連結設定密碼，完成後就能登入。
         </p>
         <p className="text-muted-foreground">沒收到？請先檢查垃圾信匣，再重新寄送。</p>
-        <Button type="button" variant="outline" onClick={() => setSentTo("")}>
-          重新填寫並寄送
+        {error && (
+          <p role="alert" className="text-destructive">
+            {error}
+          </p>
+        )}
+        <Button type="button" variant="outline" disabled={pending} onClick={() => sendSignUp(sent)}>
+          {pending ? "處理中…" : "重新寄送"}
+        </Button>
+        <Button type="button" variant="ghost" disabled={pending} onClick={() => setSent(null)}>
+          改用其他信箱
         </Button>
       </div>
     );
@@ -948,7 +1050,7 @@ import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/field";
 import { authClient } from "@/lib/auth-client";
-import { authMessage } from "@/lib/auth-messages";
+import { authMessage, authRequest } from "@/lib/auth-messages";
 
 export function ForgotPasswordForm() {
   const [pending, setPending] = useState(false);
@@ -958,7 +1060,9 @@ export function ForgotPasswordForm() {
     event.preventDefault();
     const email = new FormData(event.currentTarget).get("email");
     setPending(true);
-    const { error } = await authClient.requestPasswordReset({ email, redirectTo: "/reset-password" });
+    const { error } = await authRequest(() =>
+      authClient.requestPasswordReset({ email, redirectTo: "/reset-password" }),
+    );
     setPending(false);
     setStatus(
       error
@@ -984,12 +1088,16 @@ export function ForgotPasswordForm() {
 
 export function ResetPasswordForm({ token }) {
   const router = useRouter();
+  const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
 
   async function submit(event) {
     event.preventDefault();
     const newPassword = new FormData(event.currentTarget).get("password");
-    const { error } = await authClient.resetPassword({ newPassword, token });
+    setPending(true);
+    setError("");
+    const { error } = await authRequest(() => authClient.resetPassword({ newPassword, token }));
+    setPending(false);
     if (error) setError(authMessage(error));
     else router.push("/sign-in?ready=1");
   }
@@ -1002,7 +1110,9 @@ export function ResetPasswordForm({ token }) {
           {error}
         </p>
       )}
-      <Button type="submit">設定密碼</Button>
+      <Button type="submit" disabled={pending}>
+        {pending ? "處理中…" : "設定密碼"}
+      </Button>
     </form>
   );
 }
@@ -1056,9 +1166,12 @@ export const metadata = { title: "建立帳號" };
 export const dynamic = "force-dynamic";
 
 export default function SignUpPage() {
+  const emailEnabled = isEmailEnabled();
+  const description = emailEnabled ? "我們會寄信給你，由你設定密碼" : "目前只開放使用 Google 建立帳號";
+
   return (
-    <AuthShell title="建立帳號" description="我們會寄信給你，由你設定密碼">
-      <AuthForm mode="sign-up" googleEnabled={isGoogleEnabled()} emailEnabled={isEmailEnabled()} />
+    <AuthShell title="建立帳號" description={isGoogleEnabled() || emailEnabled ? description : "目前無法建立帳號"}>
+      <AuthForm mode="sign-up" googleEnabled={isGoogleEnabled()} emailEnabled={emailEnabled} />
     </AuthShell>
   );
 }
@@ -1123,6 +1236,7 @@ async function until(check, message) {
   for (let i = 0; i < 240; i++) {
     const value = await check();
     if (value) return value;
+    if (server?.exitCode != null) break;
     await wait(250);
   }
   throw new Error(\`\${message}\\n\${log.slice(-2000)}\`);
@@ -1160,13 +1274,15 @@ describe("登入流程", () => {
         MONGODB_URI: databaseUri,
         BETTER_AUTH_SECRET: randomBytes(32).toString("hex"),
         BETTER_AUTH_URL: "",
+        // 清空寄信設定，信件只會印在終端機，不會真的寄出。
         RESEND_API_KEY: "",
+        MAILGUN_API_KEY: "",
         GOOGLE_CLIENT_ID: "",
         GOOGLE_CLIENT_SECRET: "",
       },
     });
     for (const stream of [server.stdout, server.stderr]) stream.on("data", (chunk) => (log += chunk));
-    await until(() => fetch(\`\${base}/api/auth/ok\`).then((r) => r.ok, () => false), "網站沒有啟動");
+    await until(() => fetch(\`\${base}/api/auth/ok\`).then((r) => r.ok, () => false), "網站沒有啟動。如果 npm run dev 還開著，請先關閉");
   });
   after(() => server?.kill());
 
@@ -1182,6 +1298,28 @@ describe("登入流程", () => {
     assert.equal((await signIn(email, "owner-pass-1")).status, 200);
     // 用過一個連結後，其他連結一併失效。
     assert.equal((await post("/reset-password", { newPassword: "again-pass-1", token: second })).status, 400);
+  });
+
+  it("註冊不接受多餘的欄位，名稱以信箱主人填寫的為準", async () => {
+    const email = address("fields");
+    const extra = { name: "攻擊者", email, password: "", image: "https://evil.example/x.png" };
+    assert.equal((await post("/sign-up/email", extra)).status, 400);
+    await post("/sign-up/email", { name: "攻擊者", email, password: "" });
+    await post("/sign-up/email", { name: "本人", email, password: "" });
+    const token = await until(() => tokens(email).length === 2 && tokens(email).at(-1), "沒有收到信");
+    await post("/reset-password", { newPassword: "owner-pass-1", token });
+    const { user } = await (await signIn(email, "owner-pass-1")).json();
+    assert.deepEqual([user.name, user.image ?? null], ["本人", null]);
+  });
+
+  it("同時送出多次註冊，回應也相同", async () => {
+    const send = async () => {
+      const response = await post("/sign-up/email", { name: "測試", email: address("race"), password: "" });
+      return [response.status, await response.text(), response.headers.get("content-type")];
+    };
+    const responses = [...(await Promise.all([send(), send(), send()])), await send()];
+    for (const response of responses) assert.deepEqual(response, responses.at(-1));
+    assert.equal(responses[0][0], 200);
   });
 
   it("已註冊與未註冊的信箱，回應完全相同", async () => {

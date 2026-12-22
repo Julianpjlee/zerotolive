@@ -22,6 +22,7 @@ async function until(check, message) {
   for (let i = 0; i < 240; i++) {
     const value = await check();
     if (value) return value;
+    if (server?.exitCode != null) break;
     await wait(250);
   }
   throw new Error(`${message}\n${log.slice(-2000)}`);
@@ -59,13 +60,15 @@ describe("登入流程", () => {
         MONGODB_URI: databaseUri,
         BETTER_AUTH_SECRET: randomBytes(32).toString("hex"),
         BETTER_AUTH_URL: "",
+        // 清空寄信設定，信件只會印在終端機，不會真的寄出。
         RESEND_API_KEY: "",
+        MAILGUN_API_KEY: "",
         GOOGLE_CLIENT_ID: "",
         GOOGLE_CLIENT_SECRET: "",
       },
     });
     for (const stream of [server.stdout, server.stderr]) stream.on("data", (chunk) => (log += chunk));
-    await until(() => fetch(`${base}/api/auth/ok`).then((r) => r.ok, () => false), "網站沒有啟動");
+    await until(() => fetch(`${base}/api/auth/ok`).then((r) => r.ok, () => false), "網站沒有啟動。如果 npm run dev 還開著，請先關閉");
   });
   after(() => server?.kill());
 
@@ -81,6 +84,28 @@ describe("登入流程", () => {
     assert.equal((await signIn(email, "owner-pass-1")).status, 200);
     // 用過一個連結後，其他連結一併失效。
     assert.equal((await post("/reset-password", { newPassword: "again-pass-1", token: second })).status, 400);
+  });
+
+  it("註冊不接受多餘的欄位，名稱以信箱主人填寫的為準", async () => {
+    const email = address("fields");
+    const extra = { name: "攻擊者", email, password: "", image: "https://evil.example/x.png" };
+    assert.equal((await post("/sign-up/email", extra)).status, 400);
+    await post("/sign-up/email", { name: "攻擊者", email, password: "" });
+    await post("/sign-up/email", { name: "本人", email, password: "" });
+    const token = await until(() => tokens(email).length === 2 && tokens(email).at(-1), "沒有收到信");
+    await post("/reset-password", { newPassword: "owner-pass-1", token });
+    const { user } = await (await signIn(email, "owner-pass-1")).json();
+    assert.deepEqual([user.name, user.image ?? null], ["本人", null]);
+  });
+
+  it("同時送出多次註冊，回應也相同", async () => {
+    const send = async () => {
+      const response = await post("/sign-up/email", { name: "測試", email: address("race"), password: "" });
+      return [response.status, await response.text(), response.headers.get("content-type")];
+    };
+    const responses = [...(await Promise.all([send(), send(), send()])), await send()];
+    for (const response of responses) assert.deepEqual(response, responses.at(-1));
+    assert.equal(responses[0][0], 200);
   });
 
   it("已註冊與未註冊的信箱，回應完全相同", async () => {

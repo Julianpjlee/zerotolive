@@ -2,6 +2,7 @@ const MESSAGES = {
   INVALID_EMAIL_OR_PASSWORD: "信箱或密碼不正確。如果還沒設定密碼，請用「忘記密碼」重新取得連結",
   EMAIL_NOT_VERIFIED: "信箱尚未驗證，請用「忘記密碼」重新取得連結",
   INVALID_EMAIL: "信箱格式不正確",
+  VALIDATION_ERROR: "內容格式不正確，請檢查信箱",
   INVALID_NAME: "請填寫名稱，最多 80 個字",
   PASSWORD_TOO_SHORT: "密碼至少需要 8 個字元",
   PASSWORD_TOO_LONG: "密碼最多 128 個字元",
@@ -15,7 +16,16 @@ const MESSAGES = {
 export const authMessage = (error) =>
   error.status === 429
     ? "嘗試次數太多，請等一分鐘再試"
-    : (MESSAGES[error.code] ?? "操作失敗，請稍後再試");
+    : (MESSAGES[error.code] ?? (error.status >= 500 ? MESSAGES.AUTH_UNAVAILABLE : "操作失敗，請稍後再試"));
+
+// 送出登入相關請求；斷線時也回傳 error，畫面才不會一直停在「處理中」。
+export async function authRequest(send) {
+  try {
+    return await send();
+  } catch {
+    return { error: { code: "AUTH_UNAVAILABLE" } };
+  }
+}
 
 // Google 登入失敗時，Better Auth 會帶著 ?error= 回到登入頁。
 export const signInNotice = (code) => {

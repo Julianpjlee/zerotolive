@@ -10,11 +10,14 @@ import { connectDb } from "./connect.js";
  * 3. publicReader(Model) 只能讀取符合公開條件的資料，條件寫在 defineModel() 的 publicWhen。
  *
  * 執行中的操作會記住自己的範圍；查詢條件沒有包含這個範圍時，一樣會被擋下。
+ *
+ * 這一層防止寫程式時漏加條件，不能阻擋刻意繞過的程式碼，
+ * 例如 Model.collection、Model.db 或 mongoose.connection，請不要使用。
  */
 // 放在 globalThis：開發模式重新載入這個檔案時，新舊 model 才會共用同一份狀態。
 const scopeStorage = (globalThis.__guardScope ??= new AsyncLocalStorage());
 const PUBLIC_WHEN = Symbol.for("guard.publicWhen");
-const DEFINITION = Symbol.for("guard.definition");
+const GUARDED = Symbol.for("guard.guarded");
 
 const FILTER_HOOKS = [
   "find",
@@ -36,13 +39,23 @@ const BLOCKED_STATICS = [
   "aggregate",
   "bulkSave",
   "bulkWrite",
+  "discriminator",
   "estimatedDocumentCount",
+  "hydrate",
   "insertMany",
   "watch",
   "where",
   "$where",
 ];
-const CHECKED_STATICS = [...FILTER_HOOKS, "findById", "findByIdAndUpdate", "findByIdAndDelete", "exists"];
+const CHECKED_STATICS = [
+  ...FILTER_HOOKS,
+  "create",
+  "exists",
+  "findById",
+  "findByIdAndDelete",
+  "findByIdAndUpdate",
+  "insertOne",
+];
 
 export class GuardError extends Error {
   constructor(message) {
@@ -80,20 +93,13 @@ function lock(target, names, check) {
   }
 }
 
-const describe = (definition, options) =>
-  JSON.stringify([definition, options], (_, value) =>
-    typeof value === "function" || value instanceof RegExp ? String(value) : value,
-  );
-
 /**
  * publicWhen：選填，例如 { published: true }。設定後才能用 publicReader() 公開讀取符合條件的資料。
  */
 export function defineModel(name, definition, { publicWhen } = {}) {
-  const signature = describe(definition, { publicWhen });
-  const existing = mongoose.models[name];
-  if (existing) {
-    if (existing[DEFINITION] === signature || process.env.NODE_ENV === "production") return existing;
-    // 開發時改了欄位：移除舊的 model 再重新建立，不必重啟伺服器。
+  if (mongoose.models[name]) {
+    if (process.env.NODE_ENV === "production") return mongoose.models[name];
+    // 開發時會因為存檔而重新執行：移除舊的 model 再建立，修改欄位後不必重啟伺服器。
     mongoose.deleteModel(name);
   }
 
@@ -116,7 +122,7 @@ export function defineModel(name, definition, { publicWhen } = {}) {
   });
 
   const Model = mongoose.model(name, schema);
-  Model[DEFINITION] = signature;
+  Model[GUARDED] = true;
   Model[PUBLIC_WHEN] = publicWhen;
   lock(Model, BLOCKED_STATICS, () => {
     throw directAccess();
@@ -149,7 +155,29 @@ function plainFields(input, { allowArray = false } = {}) {
 }
 
 function assertGuarded(Model) {
-  if (!Model?.[DEFINITION]) throw new GuardError("model 必須用 defineModel() 建立");
+  if (!Model?.[GUARDED]) throw new GuardError("model 必須用 defineModel() 建立");
+}
+
+const hasField = (Model, field) => Object.hasOwn(Model.schema.paths, field);
+
+// 查詢條件只能使用 model 裡有的欄位，打錯字時會拋錯，不會變成沒有條件。
+function filterFields(Model, filter) {
+  const fields = plainFields(filter);
+  for (const field of Object.keys(fields)) {
+    if (!hasField(Model, field)) throw new GuardError(`沒有這個欄位：${field}`);
+  }
+  return fields;
+}
+
+function sortFields(Model, sort, projection) {
+  const fields = {};
+  for (const [field, direction] of Object.entries(sort)) {
+    if (!hasField(Model, field) || projection?.[field] === 0) throw new GuardError(`不可用 ${field} 排序`);
+    if (direction !== 1 && direction !== -1) throw new GuardError("排序方向只能是 1 或 -1");
+    fields[field] = direction;
+  }
+  // 最後固定用 _id 排序，換頁時才不會漏掉或重複。
+  return "_id" in fields ? fields : { ...fields, _id: -1 };
 }
 
 const idFilter = (id) => {
@@ -165,13 +193,13 @@ function reader(Model, scope, projection) {
   };
 
   const fetchPage = async ({ filter, sort = { createdAt: -1 }, limit = 50, page = 1 } = {}) => {
-    const where = { ...plainFields(filter), ...scope };
+    const where = { ...filterFields(Model, filter), ...scope };
+    const order = sortFields(Model, sort, projection);
     const size = Math.min(Math.max(Math.trunc(Number(limit)) || 50, 1), 100);
     const index = Math.max(Math.trunc(Number(page)) || 1, 1);
-    // 加上 _id 排序，換頁時才不會漏掉或重複。
     const items = await run(() =>
       Model.find(where, projection)
-        .sort({ ...sort, _id: -1 })
+        .sort(order)
         .skip((index - 1) * size)
         .limit(size + 1)
         .lean()
@@ -196,13 +224,14 @@ function reader(Model, scope, projection) {
         return byId ? run(() => Model.findOne({ ...byId, ...scope }, projection).lean().exec()) : null;
       },
       count: async (filter) => {
-        const where = { ...plainFields(filter), ...scope };
+        const where = { ...filterFields(Model, filter), ...scope };
         return run(() => Model.countDocuments(where).exec());
       },
     },
   };
 }
 
+// create() 與 update() 只接受單純的值與單純值的陣列；巢狀物件請拆成多個欄位或另一個 model。
 export function guard(Model, session) {
   assertGuarded(Model);
   const ownerId = session?.user?.id;
@@ -215,8 +244,10 @@ export function guard(Model, session) {
     ...methods,
     // 合計所有符合條件的資料，不受 100 筆限制。
     sum: async (field, filter) => {
-      if (Model.schema.path(field)?.instance !== "Number") throw new GuardError(`${field} 不是數字欄位`);
-      const where = { ...plainFields(filter), ...scope };
+      if (!hasField(Model, field) || field.includes(".") || Model.schema.path(field).instance !== "Number") {
+        throw new GuardError(`${field} 不是可以合計的數字欄位`);
+      }
+      const where = { ...filterFields(Model, filter), ...scope };
       return run(async () => {
         let total = 0;
         for await (const item of Model.find(where, { [field]: 1 }).lean().cursor()) total += item[field] ?? 0;

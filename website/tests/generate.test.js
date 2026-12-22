@@ -1,4 +1,4 @@
-import { describe, it } from "node:test";
+import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import * as gen from "../lib/generate.js";
 import { PRESETS, SIMPLE_PRESET, SITE, TOOLS } from "../lib/stack-config.js";
@@ -57,6 +57,15 @@ describe("選取規則", () => {
 });
 
 describe("產出內容", () => {
+  // 這一組檢查從零建立的指示；SITE.repoUrl 上線填入後也要能通過。
+  const original = SITE.repoUrl;
+  before(() => {
+    SITE.repoUrl = "";
+  });
+  after(() => {
+    SITE.repoUrl = original;
+  });
+
   it("套件都鎖定主版本，而且只來自白名單", () => {
     const allowed = new Set(TOOLS.flatMap((tool) => [...(tool.packages ?? []), ...(tool.devPackages ?? [])]));
     for (const name of allowed) assert.match(name, /^(@[a-z0-9-]+\/)?[a-z0-9.-]+@\d+$/);
@@ -124,6 +133,30 @@ describe("產出內容", () => {
     for (const title of ["設定 Stripe 收款", "建立 Vercel Blob", "設定 Mux 影片"]) assert.ok(text.indexOf(title) > deploy, title);
     assert.ok(text.indexOf("建立 MongoDB Atlas") < deploy);
     assert.doesNotMatch(gen.deployMd(simple), /Environment Variables|\.env\.local|localhost/);
+  });
+  it("登入後的頁面、資料庫與 Google 設定都有步驟", () => {
+    for (const selection of [mvp, mailgun, googleOnly, nextauth, daisy]) {
+      assert.match(gen.agentPrompt(selection), /建立登入後的頁面 `app\/dashboard\/page\.js`/);
+      assert.match(gen.agentPrompt(selection), /填好 `\.env\.local` 的 `MONGODB_URI`/);
+    }
+    for (const selection of [googleOnly, nextauth]) assert.match(gen.agentPrompt(selection), /只能用 Google 登入。測試登入前/);
+    assert.doesNotMatch(gen.agentPrompt(mvp), /只能用 Google 登入。測試登入前/);
+    assert.doesNotMatch(gen.agentPrompt(simple), /dashboard|MONGODB_URI/);
+    assert.match(gen.envExample(nextauth), /^NEXTAUTH_URL=http:\/\/localhost:3000$/m);
+    const step = gen.agentPrompt(daisy);
+    assert.ok(step.indexOf("設定 daisyUI") < step.indexOf("唯一的例外"));
+  });
+  it("Stitch Skill 預設不勾選，固定版本，而且金鑰不進專案", () => {
+    for (const preset of gen.AI_PRESETS) assert.ok(!preset.tools.includes("stitch-skill"));
+    const selection = gen.toggle(mvp, "stitch-skill");
+    const command = gen.installCommands(selection).find((line) => line.startsWith("npx skills@"));
+    assert.match(command, /^npx skills@1 add google-labs-code\/stitch-skills@[0-9a-f]{40} /);
+    assert.deepEqual(command.match(/stitch::[\w-]+/g), ["stitch::generate-design", "stitch::manage-design-system"]);
+    assert.doesNotMatch(gen.envExample(selection), /STITCH/i);
+    const prompt = gen.agentPrompt(selection);
+    assert.ok(prompt.indexOf("是否已在 AI 工具連接 Stitch") < prompt.indexOf("做出使用者要的頁面與功能"));
+    assert.match(prompt, /## 先告訴使用者[\s\S]*Stitch Skill 由 Google Labs 提供/);
+    assert.doesNotMatch(gen.agentPrompt(mvp), /stitch/i);
   });
   it("AI 說明檔連到每個組合", () => {
     for (const preset of gen.AI_PRESETS) assert.ok(gen.llmsTxt().includes(`/ai/${preset.id}.txt`));

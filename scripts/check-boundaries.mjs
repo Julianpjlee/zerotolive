@@ -8,6 +8,8 @@ const root = fileURLToPath(new URL("..", import.meta.url));
 const SKIP = new Set(["node_modules", ".next", "out", ".git"]);
 // 檢查所有看起來像路徑的字串，不管用哪一種寫法引用；url() 可以不加引號，另外處理。
 const PATHS = [/["'`]((?:\.{1,2}|@)\/[^"'`\n]*)["'`]/g, /\burl\(\s*((?:\.{1,2}|@)\/[^)"'\s]+)/g];
+// join("..", …) 這類分段寫法，以及直接寫出另一個資料夾名稱的路徑。
+const PARENT_SEGMENT = /["'`]\.\.["'`]\s*,\s*["'`]/;
 const errors = [];
 
 function* walk(directory) {
@@ -34,7 +36,7 @@ for (const name of ["website", "template"]) {
   }
   const packages = { ...dependencies, ...devDependencies, ...optionalDependencies, ...peerDependencies };
   for (const [dependency, version] of Object.entries(packages)) {
-    if (/^(file|link|workspace|portal):|^\.{1,2}\//.test(version)) {
+    if (/^(git\+)?(file|link|workspace|portal):|^\.{0,2}\/|^[a-z]:[\\/]/i.test(version)) {
       errors.push(`${name}/package.json 不可引用本機套件：${dependency}`);
     }
   }
@@ -43,6 +45,9 @@ for (const name of ["website", "template"]) {
     // template-source.js 是範本原始碼的純文字副本，裡面的路徑不是引用。
     if (!/\.([cm]?[jt]sx?|css|json)$/.test(file) || file === TARGET || file.endsWith("package-lock.json")) continue;
     const source = readFileSync(file, "utf8");
+    const other = name === "website" ? "template" : "website";
+    if (PARENT_SEGMENT.test(source)) errors.push(`${relative(root, file)} 不可使用上層資料夾 ".."`);
+    if (new RegExp(`["'\`/]${other}/`).test(source)) errors.push(`${relative(root, file)} 寫出了 ${other}/ 的路徑`);
     for (const [, target] of PATHS.flatMap((pattern) => [...source.matchAll(pattern)])) {
       const path = target.startsWith("@/")
         ? resolve(base, target.slice(2))

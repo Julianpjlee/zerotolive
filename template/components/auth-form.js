@@ -6,54 +6,70 @@ import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/field";
 import { authClient } from "@/lib/auth-client";
-import { authMessage } from "@/lib/auth-messages";
+import { authMessage, authRequest } from "@/lib/auth-messages";
 
 export function AuthForm({ mode, googleEnabled, emailEnabled = true, notice = "" }) {
   const isSignUp = mode === "sign-up";
   const router = useRouter();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState(notice);
-  const [sentTo, setSentTo] = useState("");
+  const [sent, setSent] = useState(null);
 
   async function submit(event) {
     event.preventDefault();
-    const { name, email, password } = Object.fromEntries(new FormData(event.currentTarget));
+    const fields = Object.fromEntries(new FormData(event.currentTarget));
+    if (isSignUp) return sendSignUp(fields);
+
     setPending(true);
     setError("");
+    const { error } = await authRequest(() => authClient.signIn.email(fields));
+    setPending(false);
+    if (error) return setError(authMessage(error));
+    router.push("/dashboard");
+    router.refresh();
+  }
 
-    // 註冊時不收密碼：密碼由信箱主人點開信中連結後設定。
-    const { error } = isSignUp
-      ? await authClient.$fetch("/sign-up/email", { method: "POST", body: { name, email, password: "" } })
-      : await authClient.signIn.email({ email, password });
-
+  // 註冊時不收密碼：密碼由信箱主人點開信中連結後設定。
+  async function sendSignUp({ name, email }) {
+    setPending(true);
+    setError("");
+    const { error } = await authRequest(() =>
+      authClient.$fetch("/sign-up/email", { method: "POST", body: { name, email, password: "" } }),
+    );
     setPending(false);
     if (error) setError(authMessage(error));
-    else if (isSignUp) setSentTo(email);
-    else {
-      router.push("/dashboard");
-      router.refresh();
-    }
+    else setSent({ name, email, times: (sent?.times ?? 0) + 1 });
   }
 
   async function signInWithGoogle() {
     setError("");
-    const { error } = await authClient.signIn.social({
-      provider: "google",
-      callbackURL: "/dashboard",
-      errorCallbackURL: "/sign-in",
-    });
+    const { error } = await authRequest(() =>
+      authClient.signIn.social({
+        provider: "google",
+        callbackURL: "/dashboard",
+        errorCallbackURL: "/sign-in",
+      }),
+    );
     if (error) setError(authMessage(error));
   }
 
-  if (sentTo) {
+  if (sent) {
     return (
       <div className="grid gap-4 text-sm">
         <p role="status" className="break-words">
-          已寄信到 {sentTo}。請點信中的連結設定密碼，完成後就能登入。
+          {sent.times > 1 ? "已重新寄信到" : "已寄信到"} {sent.email}。請點信中的連結設定密碼，完成後就能登入。
         </p>
         <p className="text-muted-foreground">沒收到？請先檢查垃圾信匣，再重新寄送。</p>
-        <Button type="button" variant="outline" onClick={() => setSentTo("")}>
-          重新填寫並寄送
+        {error && (
+          <p role="alert" className="text-destructive">
+            {error}
+          </p>
+        )}
+        <Button type="button" variant="outline" disabled={pending} onClick={() => sendSignUp(sent)}>
+          {pending ? "處理中…" : "重新寄送"}
+        </Button>
+        <Button type="button" variant="ghost" disabled={pending} onClick={() => setSent(null)}>
+          改用其他信箱
         </Button>
       </div>
     );

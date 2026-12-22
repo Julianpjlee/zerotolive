@@ -10,9 +10,13 @@ import { isEmailEnabled, sendEmail } from "./email";
 
 const NAME_MAX = 80;
 const LINK_MINUTES = 60;
+const SIGN_UP_FIELDS = ["name", "email", "password"];
 
 const https = (host) => (host ? `https://${host}` : undefined);
 const isLocal = (url) => /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?\/?$/.test(url ?? "");
+
+// 正式網站卻沒有設定網址時，只有本機可以寄信，避免寄出打不開的連結。
+const isLocalRequest = (headers) => isLocal(`http://${headers?.get("host")}`);
 
 // 同時接受有 www 與沒有 www 的網址。
 function withWww(url) {
@@ -79,8 +83,15 @@ const beforeAuth = createAuthMiddleware(async (ctx) => {
   if (needsEmail && !isEmailEnabled()) {
     throw new APIError("SERVICE_UNAVAILABLE", { code: "EMAIL_NOT_CONFIGURED", message: "Email is not configured" });
   }
+  if (needsEmail && typeof siteUrls().baseURL !== "string" && !isLocalRequest(ctx.headers)) {
+    throw new APIError("FORBIDDEN", { code: "INVALID_ORIGIN", message: "BETTER_AUTH_URL is not configured" });
+  }
   if (ctx.path !== "/sign-up/email") return;
 
+  // Better Auth 會合併原本的內容，所以多餘的欄位要直接拒絕，不能只是忽略。
+  if (Object.keys(ctx.body ?? {}).some((key) => !SIGN_UP_FIELDS.includes(key))) {
+    throw new APIError("BAD_REQUEST", { code: "INVALID_FIELDS", message: "Unexpected fields" });
+  }
   const name = typeof ctx.body?.name === "string" ? ctx.body.name.trim() : "";
   if (!name || name.length > NAME_MAX) {
     throw new APIError("BAD_REQUEST", { code: "INVALID_NAME", message: "Invalid name" });
@@ -92,36 +103,45 @@ const beforeAuth = createAuthMiddleware(async (ctx) => {
 });
 
 const afterAuth = createAuthMiddleware(async (ctx) => {
-  if (ctx.path !== "/sign-up/email" || ctx.context.returned instanceof Error) return;
+  if (ctx.path !== "/sign-up/email") return;
+  const { returned, internalAdapter, baseURL } = ctx.context;
+  // 同一個新信箱同時送出多次時，後面幾次會建立失敗；帳號其實已存在，照一般流程處理才不會洩漏差異。
+  const isDuplicate = returned?.body?.code === "FAILED_TO_CREATE_USER";
+  if (returned instanceof Error && !isDuplicate) return;
 
-  const { internalAdapter, baseURL } = ctx.context;
   const found = await internalAdapter.findUserByEmail(ctx.body.email.toLowerCase());
-  if (found?.user) {
-    const token = randomBytes(24).toString("base64url");
-    await internalAdapter.createVerificationValue({
-      identifier: `reset-password:${token}`,
-      value: found.user.id,
-      expiresAt: new Date(Date.now() + LINK_MINUTES * 60_000),
-    });
-    try {
-      // 新信箱與已註冊的信箱都會寄信並等待結果，所以寄送失敗可以如實回報。
-      await sendEmail({
-        to: found.user.email,
-        subject: "設定密碼並啟用帳號",
-        text: [
-          "有人用這個信箱申請帳號。如果是你，請點以下連結設定密碼，完成後就能登入：",
-          passwordLink(new URL(baseURL).origin, token),
-          `連結 ${LINK_MINUTES} 分鐘內有效。如果你已經有帳號，這個連結會重設密碼。`,
-          "不是你本人申請的話，請忽略這封信，不要點連結。",
-        ].join("\n\n"),
-      });
-    } catch (error) {
-      console.error("註冊信寄送失敗", error);
-      throw new APIError("BAD_GATEWAY", { code: "EMAIL_SEND_FAILED", message: "Failed to send email" });
-    }
+  if (!found?.user) {
+    console.error("註冊後找不到帳號");
+    throw new APIError("INTERNAL_SERVER_ERROR", { code: "SIGN_UP_FAILED", message: "Failed to sign up" });
   }
-  // 不論信箱是否已註冊，都回傳相同內容。
-  return ctx.json({ status: true });
+  // 還沒驗證的帳號可能是別人先建立的，名稱以最近一次填寫的為準。
+  if (!found.user.emailVerified && found.user.name !== ctx.body.name) {
+    await internalAdapter.updateUser(found.user.id, { name: ctx.body.name });
+  }
+  const token = randomBytes(24).toString("base64url");
+  await internalAdapter.createVerificationValue({
+    identifier: `reset-password:${token}`,
+    value: found.user.id,
+    expiresAt: new Date(Date.now() + LINK_MINUTES * 60_000),
+  });
+  try {
+    // 新信箱與已註冊的信箱都會寄信並等待結果，所以寄送失敗可以如實回報。
+    await sendEmail({
+      to: found.user.email,
+      subject: "設定密碼並啟用帳號",
+      text: [
+        "有人用這個信箱申請帳號。如果是你，請點以下連結設定密碼，完成後就能登入：",
+        passwordLink(new URL(baseURL).origin, token),
+        `連結 ${LINK_MINUTES} 分鐘內有效。如果你已經有帳號，這個連結會重設密碼。`,
+        "不是你本人申請的話，請忽略這封信，不要點連結。",
+      ].join("\n\n"),
+    });
+  } catch (error) {
+    console.error("註冊信寄送失敗", error);
+    throw new APIError("BAD_GATEWAY", { code: "EMAIL_SEND_FAILED", message: "Failed to send email" });
+  }
+  // 不論信箱是否已註冊，都回傳相同內容。直接回傳 Response，才不會沿用建立失敗時的狀態碼。
+  return Response.json({ status: true });
 });
 
 async function createAuth() {
@@ -145,7 +165,8 @@ async function createAuth() {
       },
     },
     advanced: {
-      // Vercel 會覆寫這個標頭，訪客無法偽造。自行架站請看 README 的說明。
+      // Vercel 會覆寫這個標頭，訪客無法偽造。自行架站時，請讓反向代理覆寫 x-forwarded-for，
+      // 不要轉送訪客傳來的值，否則登入次數限制可以被繞過。
       ipAddress: { ipAddressHeaders: VERCEL ? ["x-vercel-forwarded-for"] : ["x-forwarded-for"] },
     },
     onAPIError: { errorURL: "/sign-in" },
@@ -154,7 +175,7 @@ async function createAuth() {
       requireEmailVerification: true,
       revokeSessionsOnPasswordReset: true,
       resetPasswordTokenExpiresIn: LINK_MINUTES * 60,
-      // 只有已註冊的信箱才會寄信，所以放到回應之後，避免從回應時間猜出信箱是否註冊。
+      // 只有已註冊的信箱才會寄信，所以放到回應之後，減少回應時間的差異。
       sendResetPassword: async ({ user, url, token }) => {
         after(() =>
           sendEmail({
@@ -182,7 +203,8 @@ async function createAuth() {
       },
     },
     account: {
-      // 未驗證的帳號沒有人知道密碼，因此信箱主人用 Google 登入時可以安全接手。
+      // 依上面的註冊流程，未驗證的帳號沒有人知道密碼，因此信箱主人用 Google 登入時可以安全接手。
+      // 如果資料庫裡有用其他方式建立的未驗證帳號，請先刪除那些帳號。
       accountLinking: { requireLocalEmailVerified: false },
     },
     socialProviders:

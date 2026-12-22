@@ -15,7 +15,8 @@ Next.js 16（App Router、JavaScript）、Tailwind CSS 4、shadcn/ui、MongoDB A
 - 業務資料的 model 一律用 `lib/db/guard.js` 的 `defineModel()` 建立，放在 `lib/db/models/`。
 - 讀寫一律透過 `guard(Model, session)`，`session` 來自 `requireSession()`。
 - `list()` 一次最多 100 筆。算筆數用 `count()`，算合計用 `sum()`，需要更多資料用 `listPage()`。
-- 需要公開讀取（例如已發佈的文章）時，在 `defineModel()` 設定 `publicWhen`，再用 `publicReader(Model)` 讀取。不要公開寫入。
+- 需要公開讀取（例如已發佈的文章）時，在 `defineModel()` 設定 `publicWhen`，再用 `publicReader(Model)` 讀取。讀取前先執行 `await connection()`（從 `next/server` 匯入），否則沒有密鑰時無法建置，內容也會停在部署當下。不要公開寫入。
+- `publicReader()` 不會回傳擁有者。需要顯示作者時，在資料中另存使用者同意公開的顯示名稱。
 - 不得使用 `mongoose.model()`、`Model.collection`、`mongoose.connection.db` 或原生驅動存取業務資料，這些做法會繞過權限層。
 - 其他跨使用者或管理員功能，在 `lib/db/guard.js` 新增具名方法並補測試，不要在頁面裡繞過。
 - `user`、`session`、`account`、`verification`、`rateLimit` 由 Better Auth 管理，其他程式不得直接讀寫，也不得放寬它的設定。

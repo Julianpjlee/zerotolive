@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/field";
 import { authClient } from "@/lib/auth-client";
-import { authMessage } from "@/lib/auth-messages";
+import { authMessage, authRequest } from "@/lib/auth-messages";
 
 export function ForgotPasswordForm() {
   const [pending, setPending] = useState(false);
@@ -15,7 +15,9 @@ export function ForgotPasswordForm() {
     event.preventDefault();
     const email = new FormData(event.currentTarget).get("email");
     setPending(true);
-    const { error } = await authClient.requestPasswordReset({ email, redirectTo: "/reset-password" });
+    const { error } = await authRequest(() =>
+      authClient.requestPasswordReset({ email, redirectTo: "/reset-password" }),
+    );
     setPending(false);
     setStatus(
       error
@@ -41,12 +43,16 @@ export function ForgotPasswordForm() {
 
 export function ResetPasswordForm({ token }) {
   const router = useRouter();
+  const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
 
   async function submit(event) {
     event.preventDefault();
     const newPassword = new FormData(event.currentTarget).get("password");
-    const { error } = await authClient.resetPassword({ newPassword, token });
+    setPending(true);
+    setError("");
+    const { error } = await authRequest(() => authClient.resetPassword({ newPassword, token }));
+    setPending(false);
     if (error) setError(authMessage(error));
     else router.push("/sign-in?ready=1");
   }
@@ -59,7 +65,9 @@ export function ResetPasswordForm({ token }) {
           {error}
         </p>
       )}
-      <Button type="submit">設定密碼</Button>
+      <Button type="submit" disabled={pending}>
+        {pending ? "處理中…" : "設定密碼"}
+      </Button>
     </form>
   );
 }

@@ -11,7 +11,7 @@ export function CreateProjectForm() {
   return (
     <form action={action} className="grid gap-2">
       <div className="flex gap-2">
-        <Input name="name" aria-label="專案名稱" placeholder="專案名稱" maxLength={80} required />
+        <Input name="name" aria-label="專案名稱" placeholder="專案名稱" defaultValue={state.name} required />
         <Button type="submit" disabled={pending}>
           新增
         </Button>

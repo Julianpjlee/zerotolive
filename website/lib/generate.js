@@ -4,6 +4,7 @@ import {
   ATTACHED_FILES,
   BASE_COMMANDS,
   PRESETS,
+  RANDOM_SECRET,
   SIMPLE_PRESET,
   SITE,
   TEMPLATE_ENV,
@@ -98,6 +99,9 @@ export function notices(selection) {
   if (selection.has("better-auth") && !hasEmail(selection)) list.push(TEXT.notices.noEmail);
   if (selection.has("nextauth")) list.push(TEXT.notices.nextAuth);
   if (selection.has("upstash-redis")) list.push(TEXT.notices.upstash);
+  if (selection.has("mongodb") && !hasAuth(selection)) list.push(TEXT.notices.databaseOnly);
+  if (selection.has("stitch-skill")) list.push(TEXT.notices.stitch);
+  if (selection.has("electron")) list.push(TEXT.notices.electron);
   if (selection.has("capacitor")) list.push(TEXT.notices.capacitor);
   return list;
 }
@@ -192,7 +196,7 @@ export function envExample(selection) {
     .map((tool) => {
       const lines = tool.env
         .filter(([name]) => !seen.has(name) && seen.add(name))
-        .map(([name, note]) => `# ${note}\n${name}=`);
+        .map(([name, note, value = ""]) => `# ${note}\n${name}=${value}`);
       return `# ── ${tool.name} ──\n${lines.join("\n")}`;
     });
   if (blocks.length === 0) return `${fromTemplate ? TEXT.templateEnv : TEXT.noEnv}\n`;
@@ -235,8 +239,9 @@ export function deployMd(selection) {
         "在 Vercel 匯入這個 Repo。",
         hasEnv &&
           "在 Environment Variables 填入目前拿得到的變數。密鑰類型選 **Secret**，`NEXT_PUBLIC_` 開頭的選 **Config**。",
+        hasAuth(selection) && `登入密鑰請重新產生一組，不要沿用本機的：\`${RANDOM_SECRET}\``,
         selection.has("better-auth") && "`BETTER_AUTH_URL` 請留空，系統會自動使用正式網址。",
-        selection.has("nextauth") && "`NEXTAUTH_URL` 請留空，系統會自動使用正式網址。",
+        selection.has("nextauth") && "不要新增 `NEXTAUTH_URL`，系統會自動使用正式網址；填入空白值會讓建置失敗。",
         "按下 Deploy。第一次部署就是正式環境，之後推送其他分支才會產生預覽版。",
       ])}`,
     ],
@@ -297,6 +302,8 @@ function attachedSection(selection) {
     .join("\n\n");
 }
 
+const hasIntegration = (tools) => tools.some((tool) => tool.packages || tool.devPackages);
+
 function agentSteps(selection) {
   const { agentSteps: steps } = TEXT;
   if (usesTemplate(selection)) {
@@ -306,8 +313,10 @@ function agentSteps(selection) {
       steps.template,
       steps.templateFiles,
       steps.secrets,
-      selectedTools(selection).some(isExtra) && steps.integrate,
+      steps.database,
+      selection.has("stitch-skill") && steps.stitch,
       steps.product,
+      hasIntegration(selectedTools(selection).filter(isExtra)) && steps.integrate,
       steps.verify,
       steps.verifyAuth,
       steps.deploy,
@@ -323,15 +332,20 @@ function agentSteps(selection) {
     steps.install,
     steps.base,
     selection.has("shadcn") && steps.font,
+    selection.has("daisyui") && steps.daisyui,
     steps.attached,
     betterAuth && !selection.has("shadcn") && steps.authUi,
     betterAuth && !hasEmail(selection) && steps.noEmail,
     selection.has("nextauth") && steps.nextAuth,
+    hasAuth(selection) && steps.dashboard,
     scripts.length > 0 && steps.tests(scripts.join("、")),
     steps.files,
     selectedTools(selection).some((tool) => tool.env) && steps.secrets,
-    selectedTools(selection).some((tool) => tool.packages || tool.devPackages) && steps.integrate,
+    selection.has("mongodb") && steps.database,
+    (selection.has("nextauth") || (betterAuth && !hasEmail(selection))) && steps.google,
+    selection.has("stitch-skill") && steps.stitch,
     steps.product,
+    hasIntegration(selectedTools(selection).filter((tool) => tool.tier === "nice")) && steps.integrate,
     steps.verify,
     betterAuth && hasEmail(selection) && steps.verifyAuth,
     steps.deploy,

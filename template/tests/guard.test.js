@@ -38,6 +38,10 @@ describe("繞過權限層會被擋下（不需要資料庫）", () => {
   const id = new mongoose.Types.ObjectId();
   const off = { middleware: false };
   const directCalls = {
+    hydrate: () => Item.hydrate({ _id: id, ownerId: "x" }),
+    discriminator: () => Item.discriminator("GuardTestChild", new mongoose.Schema({})),
+    "create（關閉 middleware）": () => Item.create([{ name: "x", ownerId: "x" }], off),
+    "insertOne（關閉 middleware）": () => Item.insertOne({ name: "x", ownerId: "x" }, off),
     find: () => Item.find(),
     findOne: () => Item.findOne(),
     findById: () => Item.findById(id),
@@ -105,6 +109,23 @@ describe("繞過權限層會被擋下（不需要資料庫）", () => {
     await assert.rejects(items.update(id, { ownerId: "bob" }), GuardError);
     await assert.rejects(items.sum("name"), GuardError);
   });
+
+  it("拒絕不存在的欄位與不合法的排序", async () => {
+    const items = guard(Item, alice);
+    for (const field of ["nmae", "constructor", "toString"]) {
+      await assert.rejects(items.count({ [field]: "x" }), GuardError);
+      await assert.rejects(items.list({ sort: { [field]: 1 } }), GuardError);
+    }
+    await assert.rejects(items.list({ sort: { name: { $meta: "textScore" } } }), GuardError);
+    await assert.rejects(publicReader(Item).list({ sort: { ownerId: 1 } }), GuardError);
+  });
+
+  it("可以重複使用同一個 Schema，重新定義時採用新欄位", () => {
+    const Part = new mongoose.Schema({ label: String });
+    defineModel("GuardTestParts", { parts: [Part] });
+    const Again = defineModel("GuardTestParts", { parts: [Part], note: String });
+    assert.ok(Again.schema.path("note"));
+  });
 });
 
 describe("資料隔離（需要 TEST_MONGODB_URI）", { skip: !databaseUri }, () => {
@@ -159,6 +180,8 @@ describe("資料隔離（需要 TEST_MONGODB_URI）", { skip: !databaseUri }, ()
     const second = await items.listPage({ limit: 100, page: 2 });
     assert.deepEqual([first.items.length, first.hasMore], [100, true]);
     assert.deepEqual([second.items.length, second.hasMore], [3, false]);
+    const ids = (await items.list({ limit: 3, sort: { _id: 1 } })).map((item) => String(item._id));
+    assert.deepEqual(ids, [...ids].sort());
     assert.equal(new Set([...first.items, ...second.items].map((item) => String(item._id))).size, 103);
   });
 

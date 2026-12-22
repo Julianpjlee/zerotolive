@@ -25,6 +25,8 @@ const securityHeaders = [
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   poweredByHeader: false,
+  // 開發時也能用 127.0.0.1 開啟。
+  allowedDevOrigins: ["127.0.0.1"],
   // Tailwind CSS 4 需要這段設定，請勿刪除。
   turbopack: {
     root: import.meta.dirname,

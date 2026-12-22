@@ -35,7 +35,7 @@ export async function sendEmail({ to, subject, text }) {
     });
   } catch (error) {
     // 只留下狀態與訊息，避免把含有金鑰的請求內容寫進紀錄。
-    throw new Error(\`寄信失敗：\${error.status ?? ""} \${error.message}\`);
+    throw new Error(\`寄信失敗：\${error.status ?? ""} \${error.details ?? error.message}\`);
   }
 }
 `;
