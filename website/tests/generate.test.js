@@ -2,6 +2,7 @@ import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import * as gen from "../lib/generate.js";
 import { PRESETS, SIMPLE_PRESET, SITE, TOOLS } from "../lib/stack-config.js";
+import { PAYMENT_SOURCE } from "../lib/payment-source.js";
 import { TEMPLATE_SOURCE } from "../lib/template-source.js";
 
 const [mvp, saas, course] = PRESETS.map(gen.presetSelection);
@@ -12,7 +13,9 @@ const mailgun = gen.toggle(mvp, "mailgun");
 const googleOnly = gen.toggle(mvp, "resend");
 const nextauth = gen.toggle(mvp, "nextauth");
 const daisy = gen.toggle(mvp, "daisyui");
-const selections = { mvp, saas, course, everything, minimal, simple, mailgun, googleOnly, nextauth, daisy };
+const newebpay = gen.toggle(saas, "newebpay");
+const stripe = gen.toggle(saas, "stripe");
+const selections = { mvp, saas, course, everything, minimal, simple, mailgun, googleOnly, nextauth, daisy, newebpay, stripe };
 const outputs = (selection) => [
   gen.agentsMd(selection),
   gen.envExample(selection),
@@ -44,7 +47,21 @@ describe("選取規則", () => {
     assert.match(say(mvp, "mailgun"), /已取代交易信（Resend）/);
     assert.match(say(mailgun, "mailgun"), /目前沒有寄信服務/);
     assert.equal(say(mvp, "stripe"), "");
+    assert.equal(say(mvp, "ecpay"), "");
+    assert.match(say(minimal, "ecpay"), /已一併加入資料庫（.*）、會員登入（Better Auth），因為金流收款需要它/);
+    assert.match(say(saas, "mongodb"), /已一併取消.*金流收款（綠界 ECPay）/);
+    assert.match(gen.changeNotice(saas, gen.clearGroup(saas, "auth"), "better-auth"), /已一併取消金流收款.*因為它需要會員登入/);
+    assert.equal(gen.changeNotice(saas, gen.clearGroup(saas, "payment"), "ecpay"), "");
     assert.equal(say(mvp, "daisyui"), "");
+  });
+  it("金流只能選一家，綠界與藍新需要會員登入", () => {
+    assert.ok(saas.has("ecpay") && course.has("ecpay"));
+    assert.ok(newebpay.has("newebpay") && !newebpay.has("ecpay"));
+    assert.ok(stripe.has("stripe") && !stripe.has("ecpay"));
+    assert.ok(gen.toggle(minimal, "newebpay").has("better-auth"));
+    assert.ok(gen.toggle(nextauth, "ecpay").has("nextauth"));
+    assert.ok(!gen.clearGroup(saas, "auth").has("ecpay"));
+    assert.ok(gen.clearGroup(stripe, "auth").has("stripe"));
   });
   it("忽略白名單以外的 id", () => {
     assert.ok(!gen.normalize(["; rm -rf /", "__proto__"]).has("__proto__"));
@@ -86,7 +103,9 @@ describe("產出內容", () => {
   });
   it(".env.example 只列已選工具，而且不重複", () => {
     assert.doesNotMatch(gen.envExample(mvp), /STRIPE|MUX/);
-    assert.match(gen.envExample(saas), /STRIPE_SECRET_KEY=/);
+    assert.match(gen.envExample(stripe), /STRIPE_SECRET_KEY=/);
+    assert.match(gen.envExample(saas), /^PAYMENT_MODE=test$/m);
+    assert.match(gen.envExample(newebpay), /^NEWEBPAY_HASH_KEY=$/m);
     const names = gen.envExample(everything).match(/^[A-Z0-9_]+(?==)/gm);
     assert.equal(names.length, new Set(names).size);
     assert.doesNotMatch(gen.envExample(minimal), /=/);
@@ -108,7 +127,7 @@ describe("產出內容", () => {
   });
   it("附加檔案引用的套件都在安裝清單內", () => {
     const builtIn = /^(node:|next(\/|$)|react(\/|$)|@\/|\.)/;
-    for (const selection of [mvp, mailgun, googleOnly, nextauth]) {
+    for (const selection of [mvp, mailgun, googleOnly, nextauth, saas, newebpay]) {
       const commands = gen.installCommands(selection).join(" ");
       for (const [path, source] of gen.attachedFiles(selection)) {
         for (const [, name] of source.matchAll(/^import .*?from "([^"]+)"|^import "([^"]+)"/gm)) {
@@ -130,7 +149,8 @@ describe("產出內容", () => {
   it("需要正式網址的服務排在第一次部署之後", () => {
     const text = gen.deployMd(everything);
     const deploy = text.indexOf("第一次部署到 Vercel");
-    for (const title of ["設定 Stripe 收款", "建立 Vercel Blob", "設定 Mux 影片"]) assert.ok(text.indexOf(title) > deploy, title);
+    assert.ok(gen.deployMd(stripe).indexOf("設定 Stripe 收款") > gen.deployMd(stripe).indexOf("第一次部署到 Vercel"));
+    for (const title of ["設定綠界收款", "建立 Vercel Blob", "設定 Mux 影片"]) assert.ok(text.indexOf(title) > deploy, title);
     assert.ok(text.indexOf("建立 MongoDB Atlas") < deploy);
     assert.doesNotMatch(gen.deployMd(simple), /Environment Variables|\.env\.local|localhost/);
   });
@@ -158,6 +178,17 @@ describe("產出內容", () => {
     assert.match(prompt, /## 先告訴使用者[\s\S]*Stitch Skill 由 Google Labs 提供/);
     assert.doesNotMatch(gen.agentPrompt(mvp), /stitch/i);
   });
+  it("綠界與藍新附上各自的付款程式碼與付款頁網域", () => {
+    for (const [selection, id, host] of [[saas, "ecpay", "payment.ecpay.com.tw"], [newebpay, "newebpay", "core.newebpay.com"]]) {
+      const prompt = gen.agentPrompt(selection);
+      for (const source of Object.values(PAYMENT_SOURCE[id])) assert.ok(prompt.includes(source.trimEnd()));
+      assert.match(prompt, new RegExp(`form-action 'self'.* 後面加上 \`https://${host} `));
+      assert.match(prompt, /自動扣款（定期定額）需要另外向金流公司申請/);
+      assert.ok(prompt.indexOf("做出使用者要的頁面與功能") < prompt.indexOf("接好付款功能"));
+    }
+    assert.deepEqual(Object.keys(PAYMENT_SOURCE.ecpay), Object.keys(PAYMENT_SOURCE.newebpay));
+    for (const selection of [mvp, stripe]) assert.doesNotMatch(gen.agentPrompt(selection), /PayButton|PAYMENT_MODE/);
+  });
   it("AI 說明檔連到每個組合", () => {
     for (const preset of gen.AI_PRESETS) assert.ok(gen.llmsTxt().includes(`/ai/${preset.id}.txt`));
   });
@@ -174,13 +205,16 @@ describe("範本網址", () => {
       SITE.repoUrl = "https://github.com/example/site";
       assert.match(gen.installCommands(mvp)[0], /--example https:\/\/github\.com\/example\/site\/tree\/main\/template /);
       assert.equal(gen.installCommands(mvp).length, 2);
-      assert.match(gen.installCommands(saas).at(-1), /^npm install stripe@/);
+      assert.match(gen.installCommands(stripe).at(-1), /^npm install stripe@/);
       assert.match(gen.installCommands(gen.toggle(mvp, "daisyui"))[0], /--tailwind/);
       assert.doesNotMatch(gen.agentPrompt(mvp), /export function guard\(|## 附加檔案/);
       assert.match(gen.agentPrompt(daisy), /export function guard\(/);
       // 使用範本時只附上加選工具，不重複也不覆蓋範本原有的內容。
       assert.doesNotMatch(gen.envExample(saas), /MONGODB_URI|BETTER_AUTH/);
-      assert.match(gen.envExample(saas), /STRIPE_SECRET_KEY=/);
+      assert.match(gen.envExample(saas), /ECPAY_MERCHANT_ID=/);
+      // 範本沒有付款功能，所以要另外附上，但不重複附上範本已有的檔案。
+      assert.deepEqual(gen.attachedFiles(saas).map(([path]) => path), Object.keys(PAYMENT_SOURCE.ecpay));
+      assert.match(gen.agentPrompt(saas), /依「附加檔案」建立付款功能的檔案/);
       assert.match(gen.agentsMd(saas), /^## 加選工具/);
       assert.doesNotMatch(gen.agentsMd(saas), /資料權限|### Better Auth/);
       assert.match(gen.agentsMd(mvp), /不需要另外加入/);

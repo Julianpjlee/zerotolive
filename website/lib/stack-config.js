@@ -33,10 +33,29 @@ const GOOGLE_STEPS = [
   "同時有 `www.` 與沒有 `www.` 的網址時，只保留一個，把另一個轉址過去，否則登入會失敗。",
 ];
 
+// 綠界與藍新共用的規則；程式碼在 lib/payment-source.js。
+const PAYMENT_MODE_ENV = ["PAYMENT_MODE", "test 是測試，不會真的收款；正式收款才改成 live", "test"];
+const PAYMENT_SITE_ENV = ["PAYMENT_SITE_URL", "Vercel 請留空，會自動判斷。自行架站，或使用多個網域時才填，例如 https://example.com"];
+const PAYMENT_RULES = [
+  "商品與價格只寫在 `lib/products.js`，不接受瀏覽器傳來的金額。付款按鈕使用 `components/pay-button.js`，不自行處理信用卡資料。",
+  "是否付款只以 `app/api/payment/route.js` 驗證過簽章的通知為準。使用者從付款頁回到網站，不代表付款成功。",
+  "付費內容一律在伺服器用 `hasPurchased(session, productId)` 判斷，也不得讓使用者直接修改 `Order`。",
+  "不要放寬 `lib/payment.js` 的簽章、金額、商店編號與測試環境檢查，也不要把通知內容或金鑰寫進紀錄。",
+  "目前只做信用卡單次付款，商品可以設定使用天數。需要自動扣款（定期定額）、ATM 或超商付款時，先請使用者向金流公司確認已開通，再依官方文件加上，並補測試。",
+  "在後台退款後，網站不會自動知道，要把那筆訂單的 `status` 改成 `refunded`。",
+];
+const paymentSteps = (company) => [
+  "把 `PAYMENT_MODE` 維持在 `test`，部署後用測試卡完成一次付款，確認回到網站後看得到付費內容。通知只能送到公開的 https 網址，所以本機只能測到付款頁為止。",
+  "測試期間任何人都能用測試卡取得付費內容，所以先不要公開網址或放上真正的付費內容。切換成正式收款後，測試訂單會自動失效。",
+  `正式收款：在 Vercel 換成${company}的正式商店編號與金鑰，把 \`PAYMENT_MODE\` 改成 \`live\`，重新部署後自己付一筆小額款項，再到後台退款。`,
+  "每天到金流後台核對收款。有收款、網站卻沒有開通時，可能是通知沒有送達，請依後台紀錄處理。",
+  "收費網站屬於商業用途，Vercel 需使用 Pro 方案。也請確認退款規則與發票是否符合法規。",
+];
+
 /**
  * 欄位說明
  * - locked：固定選取，不能取消
- * - group：同組只能選一個；requires：依賴的工具；replaces：勾選時會取代的工具
+ * - group：同組只能選一個；requires：依賴的工具；requiresGroup：依賴某一組，沒選時會補上該組第一個
  * - packages / devPackages：npm 白名單，一律鎖定主版本
  * - commands：npm install 之前執行的固定指令
  * - env：[變數名稱, 說明, 可公開的預設值（選填）]
@@ -226,12 +245,80 @@ export const TOOLS = [
 
   // ── Nice-to-Have ──────────────────────────────────────────
   {
+    id: "ecpay",
+    tier: "nice",
+    category: "金流收款",
+    group: "payment",
+    requires: ["mongodb"],
+    requiresGroup: "auth",
+    name: "綠界 ECPay",
+    badge: "無月費",
+    purpose: "台灣個人或公司收信用卡，建議選這個",
+    quota: "國內信用卡 2.75%（最低 5 元），另收每筆 1 元，皆未稅",
+    url: "https://developers.ecpay.com.tw/2509/",
+    env: [
+      ["ECPAY_MERCHANT_ID", "綠界特店編號。預設值是官方公開的測試特店，正式收款要換成自己的", "3002607"],
+      ["ECPAY_HASH_KEY", "綠界 HashKey。預設值是公開的測試金鑰，正式金鑰不可外流", "pwFHCqoQZGmho4w6"],
+      ["ECPAY_HASH_IV", "綠界 HashIV。預設值是公開的測試金鑰，正式金鑰不可外流", "EkRm7iFT261dpevs"],
+      PAYMENT_MODE_ENV,
+      PAYMENT_SITE_ENV,
+    ],
+    formAction: ["https://payment.ecpay.com.tw", "https://payment-stage.ecpay.com.tw"],
+    rules: PAYMENT_RULES,
+    deploy: {
+      after: true,
+      title: "設定綠界收款",
+      link: "https://www.ecpay.com.tw",
+      steps: [
+        "測試不需要申請帳號，直接使用 `.env.example` 的測試特店。測試卡號 `4311-9522-2222-2222`，有效期限填未來月份，安全碼任意三碼，簡訊驗證碼 `1234`。",
+        "同時註冊綠界會員並完成身分驗證，開通信用卡收款。個人 30 天收款上限為 20 萬元，公司為 50 萬元。",
+        "自動扣款（定期定額）只開放給特約賣家，要另外向綠界申請。",
+        ...paymentSteps("綠界"),
+      ],
+    },
+  },
+  {
+    id: "newebpay",
+    tier: "nice",
+    category: "金流收款",
+    group: "payment",
+    requires: ["mongodb"],
+    requiresGroup: "auth",
+    name: "藍新 NewebPay",
+    badge: "無月費",
+    purpose: "台灣個人或公司收信用卡，已有藍新帳號時選這個",
+    quota: "國內信用卡 2.8%",
+    url: "https://www.newebpay.com/website/Page/content/download_api",
+    env: [
+      ["NEWEBPAY_MERCHANT_ID", "藍新商店代號；測試與正式的不同"],
+      ["NEWEBPAY_HASH_KEY", "藍新 HashKey，32 個字元"],
+      ["NEWEBPAY_HASH_IV", "藍新 HashIV，16 個字元"],
+      PAYMENT_MODE_ENV,
+      PAYMENT_SITE_ENV,
+    ],
+    formAction: ["https://core.newebpay.com", "https://ccore.newebpay.com"],
+    rules: PAYMENT_RULES,
+    deploy: {
+      after: true,
+      title: "設定藍新收款",
+      link: "https://www.newebpay.com",
+      steps: [
+        "測試站與正式站的帳號不同。先到測試站 https://cwww.newebpay.com 註冊並建立商店，啟用信用卡一次付清。",
+        "把測試商店的商店代號、HashKey、HashIV 填到環境變數。測試卡號 `4000-2211-1111-1111`，有效期限填未來月份，安全碼任意三碼。",
+        "在正式站註冊並完成身分驗證，開通信用卡收款。個人收款額度為 20 萬元，公司為 60 萬元。",
+        "較舊的藍新手冊限制通知網址最多 50 個字元。網址較長又收不到通知時，請改用較短的自訂網域。",
+        ...paymentSteps("藍新"),
+      ],
+    },
+  },
+  {
     id: "stripe",
     tier: "nice",
     category: "金流收款",
+    group: "payment",
     name: "Stripe",
     badge: "無月費",
-    purpose: "收單次付款或訂閱費用",
+    purpose: "收單次付款或訂閱費用；不支援台灣的公司或個人開戶",
     quota: "無月費，成交才抽成",
     url: "https://docs.stripe.com",
     packages: ["stripe@23"],
@@ -251,7 +338,7 @@ export const TOOLS = [
       title: "設定 Stripe 收款",
       link: "https://dashboard.stripe.com/register",
       steps: [
-        "Stripe 目前不支援台灣的公司或個人開戶，支援地區請看 https://stripe.com/global 。台灣商家可評估綠界、藍新等本地金流，需要另外串接，確定前先不要做收款功能。",
+        "Stripe 目前不支援台灣的公司或個人開戶，支援地區請看 https://stripe.com/global 。台灣商家請改選綠界或藍新。",
         "先用測試模式建立商品與價格，把價格 ID 填到 `STRIPE_PRICE_ID`。",
         "在 Webhooks 新增 event destination，格式選 **Snapshot**（不要選畫面推薦的 Thin），網址為 `https://你的網域/api/webhooks/stripe`。",
         "單次付款勾選 `checkout.session.completed` 與 `checkout.session.async_payment_succeeded`；訂閱另外勾選 `customer.subscription.updated`、`customer.subscription.deleted`、`invoice.paid`、`invoice.payment_failed`。",
@@ -570,13 +657,13 @@ export const PRESETS = [
     id: "saas",
     name: "收費 SaaS",
     description: "加上收款、限流、客服與行為分析",
-    tools: [...CORE, "stripe", "upstash-redis", "crisp", "posthog"],
+    tools: [...CORE, "ecpay", "upstash-redis", "crisp", "posthog"],
   },
   {
     id: "course",
     name: "影音課程／內容站",
     description: "加上影片、檔案、收款與熱圖",
-    tools: [...CORE, "mux", "vercel-blob", "stripe", "clarity"],
+    tools: [...CORE, "mux", "vercel-blob", "ecpay", "clarity"],
   },
 ];
 
@@ -656,7 +743,7 @@ export const TEXT = {
     "不得使用 `mongoose.model()`、`Model.collection`、`mongoose.connection.db` 或原生驅動存取業務資料，這些做法會繞過權限層。",
     "其他跨使用者或管理員功能，在權限層新增具名方法並補測試。",
     "每個 Server Action 與 Route Handler 都要自行確認登入狀態並驗證輸入，不能只靠頁面擋。",
-    "例外：第三方服務的 Webhook 沒有登入者，改為先驗證簽章。驗證通過後，用事件中由自己寫入的使用者 id 呼叫 `guard(Model, { user: { id } })`。",
+    "例外：第三方服務的 Webhook 沒有登入者，改為先驗證簽章。驗證通過後，用事件中由自己寫入的使用者 id 呼叫 `guard(Model, { user: { id } })`；只有訂單編號時，用 `updateVerified(Model, match, data)` 更新那一筆。",
     "修改權限層或登入時，設定 `TEST_MONGODB_URI`（專用測試資料庫）後再執行測試；沒有設定時，資料隔離測試不會執行。",
   ],
 
@@ -715,6 +802,10 @@ export const TEXT = {
       "剛建立 `.env.local` 時，直接在登入密鑰（`BETTER_AUTH_SECRET` 或 `NEXTAUTH_SECRET`）寫入新產生的隨機字串，不要顯示內容。部署時請使用者另外為 Vercel 產生一組，不要沿用本機的。",
     database:
       "請使用者依「部署清單」建立資料庫，並填好 `.env.local` 的 `MONGODB_URI`。還沒填好時可以繼續開發與建置，但需要資料庫的功能都不能用，只能檢查其他頁面；完成後要告訴使用者哪些功能還沒測試。",
+    payment: (hosts) =>
+      `接好付款功能：在 \`next.config.mjs\` 的 \`form-action 'self'\` 後面加上 \`${hosts}\`，否則瀏覽器會擋下付款頁。再依使用者的答案修改 \`lib/products.js\` 的商品、價格與天數，在頁面放上 \`PayButton\`，並用 \`hasPurchased()\` 保護付費內容。`,
+    paymentFiles:
+      "依「附加檔案」建立付款功能的檔案，路徑相同，內容逐字照抄，不要自行改寫或省略。",
     integrate: "依使用者需要的功能接好選用工具，每完成一項就執行 `npm run build`。這次用不到的工具先不要接，並告訴使用者。沒有密鑰時也必須能建置。",
     stitchFiles:
       "整理剛安裝的 Stitch Skill。安裝時若出現 `SKILLS_AUDIT_SKIPPED`，代表這次沒有取得安全評估，告訴使用者後可以繼續。打開 `.agents/skills/stitch-*/SKILL.md` 與 `.claude/skills/stitch-*/SKILL.md`，刪除檔案開頭的 `allowed-tools` 整段設定，否則使用 Skill 時可能不經確認就執行指令。接著在 `.gitignore` 加一行 `/.stitch/`，避免設計稿被提交或混進網站樣式。Skill 檔案與 `skills-lock.json` 可以提交。",
@@ -732,13 +823,14 @@ export const TEXT = {
       "先執行 `git status`，確認 `.env.local` 不在清單內，再用 `git commit` 提交。取得使用者同意後，依「部署清單」建立 GitHub 私人 Repo 並部署到 Vercel，最後回報網址與尚未完成的項目。",
   },
 
-  attachedIntro: "以下檔案來自已測試的範本。請依標示的路徑建立；除非執行步驟另有說明，內容逐字照抄。",
+  attachedIntro: "以下檔案都已測試過。請依標示的路徑建立；除非執行步驟另有說明，內容逐字照抄。",
   attachedLinks: (base) =>
     `如果你的工具讀網頁時會摘要或截斷內容，請改用指令從 ${base} 逐一取得原文。每個檔案標題下方都有網址。`,
 
   notices: {
     commercial: "收款屬於商業用途，Vercel 需使用 Pro 方案。",
-    stripeTaiwan: "Stripe 不支援台灣的公司或個人開戶。台灣商家需改用綠界、藍新等本地金流，並另外串接。",
+    stripeTaiwan: "Stripe 不支援台灣的公司或個人開戶。台灣商家請改選綠界或藍新。",
+    payment: "綠界與藍新目前只接好信用卡單次付款。自動扣款（定期定額）需要另外向金流公司申請，也要另外開發。",
     domain: "寄信給其他人需要自己的網域。",
     domainGoogle: "沒有網域時，可以先只用 Google 登入。",
     noEmail: "沒有寄信服務就無法寄驗證信，登入只能使用 Google。",

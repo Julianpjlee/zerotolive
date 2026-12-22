@@ -1,7 +1,7 @@
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import mongoose from "mongoose";
-import { defineModel, guard, GuardError, publicReader } from "../lib/db/guard.js";
+import { defineModel, guard, GuardError, publicReader, updateVerified } from "../lib/db/guard.js";
 
 // 測試專用的 model，與網站的業務資料無關；換掉 lib/db/models/ 的範例不會影響這裡。
 let peek = null;
@@ -25,6 +25,11 @@ const Item = defineModel(
   { publicWhen: { published: true } },
 );
 const Private = defineModel("GuardTestPrivate", { name: String });
+const Ticket = defineModel(
+  "GuardTestTicket",
+  { code: { type: String, unique: true }, status: { type: String, enum: ["open", "done"], default: "open" }, note: String },
+  { verifiedKey: "code" },
+);
 
 const alice = { user: { id: "alice" } };
 const bob = { user: { id: "bob" } };
@@ -128,6 +133,22 @@ describe("繞過權限層會被擋下（不需要資料庫）", () => {
   });
 });
 
+describe("第三方通知的更新入口（不需要資料庫）", () => {
+  it("沒有設定 verifiedKey，或欄位可能重複時不能使用", async () => {
+    await assert.rejects(updateVerified(Item, { name: "x" }, { amount: 1 }), GuardError);
+    assert.throws(() => defineModel("GuardTestLoose", { code: String }, { verifiedKey: "code" }), GuardError);
+  });
+  it("一定要指定單筆資料，而且不能改擁有者或使用查詢運算子", async () => {
+    for (const match of [{}, { status: "open" }, { code: "" }, { code: undefined }, { code: { $ne: null } }, { code: ["a"] }]) {
+      await assert.rejects(updateVerified(Ticket, match, { status: "done" }), GuardError);
+    }
+    await assert.rejects(updateVerified(Ticket, { code: "a", typo: 1 }, { status: "done" }), GuardError);
+    for (const data of [{ ownerId: "bob" }, { $set: { ownerId: "bob" } }, { status: { $ne: 1 } }]) {
+      await assert.rejects(updateVerified(Ticket, { code: "a" }, data), GuardError);
+    }
+  });
+});
+
 describe("資料隔離（需要 TEST_MONGODB_URI）", { skip: !databaseUri }, () => {
   const clear = async () => {
     for (const session of [alice, bob]) {
@@ -216,6 +237,19 @@ describe("資料隔離（需要 TEST_MONGODB_URI）", { skip: !databaseUri }, ()
       await guard(Item, alice).remove(created._id);
       assert.ok(caught instanceof GuardError, name);
     }
+  });
+
+  it("第三方通知只更新符合的那一筆，同時送達也只生效一次", async () => {
+    const mine = await guard(Ticket, alice).create({ code: "alice-1" });
+    const theirs = await guard(Ticket, bob).create({ code: "bob-1" });
+    const attempts = [1, 2, 3, 4].map(() => updateVerified(Ticket, { code: "alice-1", status: "open" }, { status: "done" }));
+    assert.equal((await Promise.all(attempts)).filter(Boolean).length, 1);
+    assert.equal((await guard(Ticket, alice).get(mine._id)).status, "done");
+    assert.equal((await guard(Ticket, bob).get(theirs._id)).status, "open");
+    assert.equal(await updateVerified(Ticket, { code: "none" }, { status: "done" }), false);
+    await assert.rejects(updateVerified(Ticket, { code: "bob-1" }, { status: "typo" }));
+    await guard(Ticket, alice).remove(mine._id);
+    await guard(Ticket, bob).remove(theirs._id);
   });
 
   it("model 重新載入後，先前載入的那一份仍可使用", async () => {
