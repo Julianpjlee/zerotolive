@@ -4,15 +4,15 @@
 
 ## 內含功能
 
-- 信箱密碼註冊、信箱驗證、忘記密碼，以及選用的 Google 登入（Better Auth）
+- 信箱註冊（由信箱主人點信中連結設定密碼）、忘記密碼，以及選用的 Google 登入（Better Auth）
 - MongoDB 資料庫與統一權限層：使用者只能讀寫自己的資料，繞過權限層會直接拋錯
 - Resend 寄信；本機沒有金鑰時，信件會印在終端機
-- shadcn/ui 元件、深色模式、基本安全標頭
+- shadcn/ui 元件、深色模式、安全標頭
 - 給 AI 工具讀的 `AGENTS.md`
 
 ## 本機啟動
 
-需要 Node.js 20.19 以上，以及 MongoDB Atlas 免費叢集（本機 MongoDB 必須以 replica set 啟動）。
+需要 Node.js 22.12 以上，以及 MongoDB Atlas 免費叢集（本機 MongoDB 必須以 replica set 啟動）。
 
 ```bash
 npm ci
@@ -20,24 +20,40 @@ cp .env.example .env.local
 npm run dev
 ```
 
-在 `.env.local` 填入 `MONGODB_URI` 與 `BETTER_AUTH_SECRET` 後，開啟 http://localhost:3000。
+在 `.env.local` 填入 `MONGODB_URI` 與 `BETTER_AUTH_SECRET`，再開啟終端機顯示的網址。
+
+註冊信會印在終端機。`npm run build` 加 `npm start` 屬於正式模式，沒有設定 Resend 時註冊頁會停用。
 
 ## 部署到 Vercel
 
 1. 在 Vercel 匯入這個 Repo。
-2. 依 `.env.example` 設定環境變數。正式環境還需要 `RESEND_API_KEY` 與 `EMAIL_FROM`。
+2. 依 `.env.example` 設定環境變數。正式環境還需要 `RESEND_API_KEY` 與 `EMAIL_FROM`，`BETTER_AUTH_URL` 請留空。
 3. 若使用 Google 登入，在 Google Cloud 加入回呼網址 `https://你的網域/api/auth/callback/google`。
+
+寄信給其他人需要你自己的網域。沒有網域時可以先只用 Google 登入。
 
 Vercel Hobby 方案僅限個人非商業用途，收費產品請使用 Pro。
 
-## 新增資料類型
+## 自行架站
 
-在 `lib/db/models/` 用 `defineModel()` 建立 model，再透過 `guard(Model, session)` 讀寫。可參考 `project.js` 與 `app/dashboard/`。
+- 填寫 `BETTER_AUTH_URL`。
+- 登入次數限制依 `x-forwarded-for` 判斷來源。請讓反向代理覆寫這個標頭，不要直接轉送訪客傳來的值，否則限制可以被繞過。
+
+## 換成你的網站
+
+更換 `package.json` 的名稱、`app/layout.js` 的標題與說明、`app/page.js` 的內容、`app/favicon.ico`，以及這份 README。
+
+在 `lib/db/models/` 用 `defineModel()` 建立 model，再透過 `guard(Model, session)` 讀寫。可參考 `project.js` 與 `app/dashboard/`，不需要時可以直接刪除這個範例。
 
 ## 測試
 
 ```bash
-npm test
+npm test            # 權限層
+npm run test:auth   # 啟動網站，走完註冊、設定密碼與登入
 ```
 
-資料隔離測試需要另外設定 `TEST_MONGODB_URI`，請使用專用的測試資料庫。
+資料隔離測試與登入測試需要設定 `TEST_MONGODB_URI`，請使用專用的測試資料庫。
+
+## 授權
+
+MIT。使用的第三方素材請見 `THIRD_PARTY_NOTICES.md`。

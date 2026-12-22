@@ -31,7 +31,9 @@
   --destructive: light-dark(oklch(0.577 0.245 27.325), oklch(0.704 0.191 22.216));
   --border: light-dark(oklch(0.922 0 0), oklch(1 0 0 / 12%));
   --input: light-dark(oklch(0.922 0 0), oklch(1 0 0 / 15%));
-  --ring: light-dark(oklch(0.708 0 0), oklch(0.556 0 0));
+  /* 勾選框與單選鈕的外框，與背景至少 3:1。 */
+  --control: light-dark(oklch(0.58 0 0), oklch(0.62 0 0));
+  --ring: light-dark(oklch(0.55 0 0), oklch(0.7 0 0));
   --free: light-dark(oklch(0.48 0.12 155), oklch(0.8 0.14 155));
 }
 
@@ -59,6 +61,7 @@
   --color-destructive: var(--destructive);
   --color-border: var(--border);
   --color-input: var(--input);
+  --color-control: var(--control);
   --color-ring: var(--ring);
   --color-free: var(--free);
   --radius-sm: calc(var(--radius) - 4px);

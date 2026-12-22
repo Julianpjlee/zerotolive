@@ -3,10 +3,12 @@
 這是純靜態網站，不是給使用者複製的範本。
 
 - 不建立 API Route、Server Action 或任何後端，不接收上傳，不提供檔案下載，不載入第三方腳本。
-- 工具、套件、額度與範本文字只改 `lib/stack-config.js`；套件一律鎖定主版本，並先查證官方來源。
+- 工具、套件、額度與範本文字只改 `lib/stack-config.js`，寄信範例只改 `lib/email-source.js`；套件一律鎖定主版本，並先查證官方來源。
 - 產出內容只能由預先定義的選項組成，不讀取網址參數或 localStorage；以純文字顯示，不使用 `dangerouslySetInnerHTML`。
 - 不得放寬 `vercel.json` 的安全標頭。
-- 不得引用這個資料夾以外的檔案。
+- 不得引用這個資料夾以外的檔案。`lib/template-source.js` 是自動產生的，不要手動修改。
+- 修改畫面、安全標頭或 `scripts/postbuild.mjs` 後，建置並執行 `npm run test:browser`。
+- 下方由 Next.js 自動加入的段落若提到升級，只告知使用者，不要自行升級。
 
 <!-- BEGIN:nextjs-agent-rules -->
 

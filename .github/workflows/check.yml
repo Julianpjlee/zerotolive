@@ -38,3 +38,18 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build
+      - name: 在瀏覽器檢查建置結果與安全標頭
+        if: matrix.folder == 'website'
+        run: |
+          npx playwright install --with-deps chromium
+          npm run test:browser
+      - name: 用真正的資料庫檢查資料隔離與登入
+        if: matrix.folder == 'template'
+        env:
+          TEST_MONGODB_URI: mongodb://127.0.0.1:27017/test?replicaSet=rs0
+        run: |
+          docker run -d --name mongo -p 127.0.0.1:27017:27017 mongo:8 --replSet rs0
+          timeout 60 sh -c 'until docker exec mongo mongosh --quiet --eval "db.runCommand({ ping: 1 })"; do sleep 1; done'
+          docker exec mongo mongosh --quiet --eval 'rs.initiate({ _id: "rs0", members: [{ _id: 0, host: "127.0.0.1:27017" }] })'
+          npm test
+          npm run test:auth

@@ -5,26 +5,36 @@ import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/field";
 import { authClient } from "@/lib/auth-client";
+import { authMessage } from "@/lib/auth-messages";
 
 export function ForgotPasswordForm() {
+  const [pending, setPending] = useState(false);
   const [status, setStatus] = useState("");
 
   async function submit(event) {
     event.preventDefault();
     const email = new FormData(event.currentTarget).get("email");
+    setPending(true);
     const { error } = await authClient.requestPasswordReset({ email, redirectTo: "/reset-password" });
-    setStatus(error ? "操作失敗，請稍後再試" : "如果這個信箱已註冊，你會收到重設密碼的連結。");
+    setPending(false);
+    setStatus(
+      error
+        ? authMessage(error)
+        : "如果這個信箱已註冊，你會收到重設密碼的連結。沒收到時，請檢查垃圾信匣，或稍後再寄一次。",
+    );
   }
 
   return (
-    <form onSubmit={submit} className="grid gap-4">
+    <form method="post" onSubmit={submit} className="grid gap-4">
       <Field label="信箱" name="email" type="email" autoComplete="email" />
       {status && (
         <p role="status" className="text-sm">
           {status}
         </p>
       )}
-      <Button type="submit">寄送重設連結</Button>
+      <Button type="submit" disabled={pending}>
+        {pending ? "處理中…" : "寄送重設連結"}
+      </Button>
     </form>
   );
 }
@@ -37,19 +47,19 @@ export function ResetPasswordForm({ token }) {
     event.preventDefault();
     const newPassword = new FormData(event.currentTarget).get("password");
     const { error } = await authClient.resetPassword({ newPassword, token });
-    if (error) setError("連結已失效，請重新申請");
-    else router.push("/sign-in");
+    if (error) setError(authMessage(error));
+    else router.push("/sign-in?ready=1");
   }
 
   return (
-    <form onSubmit={submit} className="grid gap-4">
-      <Field label="新密碼" name="password" type="password" minLength={8} autoComplete="new-password" />
+    <form method="post" onSubmit={submit} className="grid gap-4">
+      <Field label="新密碼" name="password" type="password" minLength={8} maxLength={128} autoComplete="new-password" />
       {error && (
         <p role="alert" className="text-sm text-destructive">
           {error}
         </p>
       )}
-      <Button type="submit">更新密碼</Button>
+      <Button type="submit">設定密碼</Button>
     </form>
   );
 }

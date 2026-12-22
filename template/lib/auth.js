@@ -1,71 +1,212 @@
 import "server-only";
+import { randomBytes } from "node:crypto";
 import { after } from "next/server";
 import { MongoClient } from "mongodb";
 import { betterAuth } from "better-auth";
+import { APIError, createAuthMiddleware } from "better-auth/api";
 import { nextCookies } from "better-auth/next-js";
 import { mongodbAdapter } from "@better-auth/mongo-adapter";
-import { sendEmail } from "./email";
+import { isEmailEnabled, sendEmail } from "./email";
+
+const NAME_MAX = 80;
+const LINK_MINUTES = 60;
 
 const https = (host) => (host ? `https://${host}` : undefined);
+const isLocal = (url) => /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?\/?$/.test(url ?? "");
+
+// 同時接受有 www 與沒有 www 的網址。
+function withWww(url) {
+  const { protocol, host } = new URL(url);
+  return [url, `${protocol}//${host.startsWith("www.") ? host.slice(4) : `www.${host}`}`];
+}
 
 function siteUrls() {
   const { BETTER_AUTH_URL, VERCEL_ENV, VERCEL_URL, VERCEL_BRANCH_URL, VERCEL_PROJECT_PRODUCTION_URL } =
     process.env;
-  const production = https(VERCEL_PROJECT_PRODUCTION_URL);
-  const preview = https(VERCEL_BRANCH_URL) ?? https(VERCEL_URL);
-  // 預覽版一律用自己的網址，避免驗證信把使用者導到正式站。
-  const baseURL =
-    VERCEL_ENV === "preview"
-      ? preview
-      : BETTER_AUTH_URL || production || "http://localhost:3000";
-  const trustedOrigins = [baseURL, https(VERCEL_URL), https(VERCEL_BRANCH_URL)].filter(Boolean);
-  return { baseURL, trustedOrigins };
+  const vercelHosts = [https(VERCEL_URL), https(VERCEL_BRANCH_URL)].filter(Boolean);
+
+  // 預覽版一律用自己的網址，避免信中的連結把使用者導到正式站。
+  if (VERCEL_ENV === "preview" && vercelHosts.length > 0) {
+    return { baseURL: vercelHosts.at(-1), trustedOrigins: vercelHosts };
+  }
+
+  const production =
+    (isLocal(BETTER_AUTH_URL) ? undefined : BETTER_AUTH_URL) || https(VERCEL_PROJECT_PRODUCTION_URL);
+  if (production) {
+    return { baseURL: production, trustedOrigins: [...withWww(production), ...vercelHosts] };
+  }
+
+  // 本機：3000 被占用時 Next.js 會換連接埠，所以接受任何本機連接埠。
+  return {
+    baseURL: {
+      allowedHosts: ["localhost:*", "127.0.0.1:*"],
+      protocol: "http",
+      fallback: "http://localhost:3000",
+    },
+  };
 }
 
-function createAuth() {
-  const { MONGODB_URI, BETTER_AUTH_SECRET, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET } = process.env;
+// 登入資料由 Better Auth 專用的連線管理，不經過 Mongoose。
+function connectClient() {
+  globalThis.__authClient ??= new MongoClient(process.env.MONGODB_URI, {
+    maxPoolSize: 5,
+    serverSelectionTimeoutMS: 8000,
+  })
+    .connect()
+    .catch((error) => {
+      globalThis.__authClient = undefined;
+      throw error;
+    });
+  return globalThis.__authClient;
+}
+
+const passwordLink = (origin, token) => `${origin}/reset-password?token=${encodeURIComponent(token)}`;
+
+const limitProfile = async (user) => ({
+  data: {
+    ...user,
+    ...(typeof user.name === "string" && { name: user.name.trim().slice(0, NAME_MAX) }),
+    ...(typeof user.image === "string" && user.image.length > 2048 && { image: null }),
+  },
+});
+
+/**
+ * 註冊流程：只收姓名與信箱，密碼由信箱主人點開信中連結後自己設定。
+ * 這樣別人就算先用你的信箱註冊，也永遠不會知道可以登入的密碼。
+ */
+const beforeAuth = createAuthMiddleware(async (ctx) => {
+  const needsEmail = ctx.path === "/sign-up/email" || ctx.path === "/request-password-reset";
+  if (needsEmail && !isEmailEnabled()) {
+    throw new APIError("SERVICE_UNAVAILABLE", { code: "EMAIL_NOT_CONFIGURED", message: "Email is not configured" });
+  }
+  if (ctx.path !== "/sign-up/email") return;
+
+  const name = typeof ctx.body?.name === "string" ? ctx.body.name.trim() : "";
+  if (!name || name.length > NAME_MAX) {
+    throw new APIError("BAD_REQUEST", { code: "INVALID_NAME", message: "Invalid name" });
+  }
+  // 不採用請求中的密碼，改用沒有人知道的隨機密碼。
+  return {
+    context: { body: { name, email: ctx.body.email, password: randomBytes(32).toString("base64url") } },
+  };
+});
+
+const afterAuth = createAuthMiddleware(async (ctx) => {
+  if (ctx.path !== "/sign-up/email" || ctx.context.returned instanceof Error) return;
+
+  const { internalAdapter, baseURL } = ctx.context;
+  const found = await internalAdapter.findUserByEmail(ctx.body.email.toLowerCase());
+  if (found?.user) {
+    const token = randomBytes(24).toString("base64url");
+    await internalAdapter.createVerificationValue({
+      identifier: `reset-password:${token}`,
+      value: found.user.id,
+      expiresAt: new Date(Date.now() + LINK_MINUTES * 60_000),
+    });
+    try {
+      // 新信箱與已註冊的信箱都會寄信並等待結果，所以寄送失敗可以如實回報。
+      await sendEmail({
+        to: found.user.email,
+        subject: "設定密碼並啟用帳號",
+        text: [
+          "有人用這個信箱申請帳號。如果是你，請點以下連結設定密碼，完成後就能登入：",
+          passwordLink(new URL(baseURL).origin, token),
+          `連結 ${LINK_MINUTES} 分鐘內有效。如果你已經有帳號，這個連結會重設密碼。`,
+          "不是你本人申請的話，請忽略這封信，不要點連結。",
+        ].join("\n\n"),
+      });
+    } catch (error) {
+      console.error("註冊信寄送失敗", error);
+      throw new APIError("BAD_GATEWAY", { code: "EMAIL_SEND_FAILED", message: "Failed to send email" });
+    }
+  }
+  // 不論信箱是否已註冊，都回傳相同內容。
+  return ctx.json({ status: true });
+});
+
+async function createAuth() {
+  const { MONGODB_URI, BETTER_AUTH_SECRET, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, VERCEL } = process.env;
   if (!MONGODB_URI) throw new Error("缺少環境變數 MONGODB_URI");
   if (!BETTER_AUTH_SECRET) throw new Error("缺少環境變數 BETTER_AUTH_SECRET");
+  if (BETTER_AUTH_SECRET.length < 32) throw new Error("BETTER_AUTH_SECRET 至少需要 32 個字元");
 
-  // 登入資料由 Better Auth 專用的連線管理，不經過 Mongoose。
-  const client = new MongoClient(MONGODB_URI, { maxPoolSize: 5, serverSelectionTimeoutMS: 8000 });
+  const client = await connectClient();
 
-  return betterAuth({
+  const auth = betterAuth({
     ...siteUrls(),
     secret: BETTER_AUTH_SECRET,
     database: mongodbAdapter(client.db(), { client }),
-    rateLimit: { enabled: process.env.NODE_ENV === "production", storage: "database" },
+    rateLimit: {
+      enabled: process.env.NODE_ENV === "production",
+      storage: "database",
+      customRules: {
+        "/sign-up/email": { window: 60, max: 3 },
+        "/request-password-reset": { window: 60, max: 3 },
+      },
+    },
+    advanced: {
+      // Vercel 會覆寫這個標頭，訪客無法偽造。自行架站請看 README 的說明。
+      ipAddress: { ipAddressHeaders: VERCEL ? ["x-vercel-forwarded-for"] : ["x-forwarded-for"] },
+    },
+    onAPIError: { errorURL: "/sign-in" },
     emailAndPassword: {
       enabled: true,
       requireEmailVerification: true,
       revokeSessionsOnPasswordReset: true,
-      sendResetPassword: async ({ user, url }) => {
+      resetPasswordTokenExpiresIn: LINK_MINUTES * 60,
+      // 只有已註冊的信箱才會寄信，所以放到回應之後，避免從回應時間猜出信箱是否註冊。
+      sendResetPassword: async ({ user, url, token }) => {
         after(() =>
-          sendEmail({ to: user.email, subject: "重設密碼", text: `點此重設密碼：\n${url}` }),
+          sendEmail({
+            to: user.email,
+            subject: "重設密碼",
+            text: [
+              "點以下連結重設密碼：",
+              passwordLink(new URL(url).origin, token),
+              `連結 ${LINK_MINUTES} 分鐘內有效。不是你本人申請的話，請忽略這封信。`,
+            ].join("\n\n"),
+          }).catch((error) => console.error("重設密碼信寄送失敗", error)),
         );
+      },
+      // 能打開信中連結，就證明信箱是本人的；同時讓其他還沒用過的連結失效。
+      onPasswordReset: async ({ user }) => {
+        const { internalAdapter, adapter } = await auth.$context;
+        await adapter.deleteMany({
+          model: "verification",
+          where: [
+            { field: "value", value: user.id },
+            { field: "identifier", operator: "starts_with", value: "reset-password:" },
+          ],
+        });
+        if (!user.emailVerified) await internalAdapter.updateUser(user.id, { emailVerified: true });
       },
     },
-    emailVerification: {
-      sendOnSignUp: true,
-      sendOnSignIn: true,
-      autoSignInAfterVerification: true,
-      sendVerificationEmail: async ({ user, url }) => {
-        after(() =>
-          sendEmail({ to: user.email, subject: "驗證你的信箱", text: `點此完成驗證：\n${url}` }),
-        );
-      },
+    account: {
+      // 未驗證的帳號沒有人知道密碼，因此信箱主人用 Google 登入時可以安全接手。
+      accountLinking: { requireLocalEmailVerified: false },
     },
     socialProviders:
       GOOGLE_CLIENT_ID && GOOGLE_CLIENT_SECRET
         ? { google: { clientId: GOOGLE_CLIENT_ID, clientSecret: GOOGLE_CLIENT_SECRET } }
         : {},
+    databaseHooks: { user: { create: { before: limitProfile }, update: { before: limitProfile } } },
+    hooks: { before: beforeAuth, after: afterAuth },
     plugins: [nextCookies()],
   });
+
+  await auth.$context;
+  return auth;
 }
 
-// 延遲建立：還沒設定環境變數時，首頁和建置流程仍可正常運作。
+let authPromise;
+
+// 第一次使用才建立：還沒設定環境變數時仍可建置；連線失敗時不留下壞掉的結果，下次會重試。
 export function getAuth() {
-  return (globalThis.__auth ??= createAuth());
+  authPromise ??= createAuth().catch((error) => {
+    authPromise = undefined;
+    throw error;
+  });
+  return authPromise;
 }
 
 export const isGoogleEnabled = () =>

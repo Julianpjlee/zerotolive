@@ -1,12 +1,18 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import * as gen from "../lib/generate.js";
-import { PRESETS, SITE, TOOLS } from "../lib/stack-config.js";
+import { PRESETS, SIMPLE_PRESET, SITE, TOOLS } from "../lib/stack-config.js";
+import { TEMPLATE_SOURCE } from "../lib/template-source.js";
 
 const [mvp, saas, course] = PRESETS.map(gen.presetSelection);
 const everything = gen.normalize(TOOLS.map((tool) => tool.id));
 const minimal = gen.normalize([]);
-const selections = { mvp, saas, course, everything, minimal };
+const simple = gen.presetSelection(SIMPLE_PRESET);
+const mailgun = gen.toggle(mvp, "mailgun");
+const googleOnly = gen.toggle(mvp, "resend");
+const nextauth = gen.toggle(mvp, "nextauth");
+const daisy = gen.toggle(mvp, "daisyui");
+const selections = { mvp, saas, course, everything, minimal, simple, mailgun, googleOnly, nextauth, daisy };
 const outputs = (selection) => [
   gen.agentsMd(selection),
   gen.envExample(selection),
@@ -21,15 +27,24 @@ describe("選取規則", () => {
     assert.deepEqual([...minimal], ["nextjs", "tailwind", "vercel"]);
   });
   it("同組互斥", () => {
-    const daisy = gen.toggle(mvp, "daisyui");
     assert.ok(daisy.has("daisyui") && !daisy.has("shadcn"));
-    const mailgun = gen.toggle(mvp, "mailgun");
     assert.ok(mailgun.has("mailgun") && !mailgun.has("resend"));
   });
   it("取消資料庫會一併取消登入，選登入會補上資料庫", () => {
     const noDb = gen.toggle(mvp, "mongodb");
     assert.ok(!noDb.has("mongodb") && !noDb.has("better-auth"));
     assert.ok(gen.toggle(noDb, "better-auth").has("mongodb"));
+  });
+  it("連帶影響其他選項時會說明", () => {
+    const say = (selection, id) => gen.changeNotice(selection, gen.toggle(selection, id), id);
+    const noDb = gen.toggle(mvp, "mongodb");
+    assert.match(say(mvp, "mongodb"), /已一併取消會員登入（Better Auth）/);
+    assert.match(say(noDb, "mongodb"), /不需要登入/);
+    assert.match(say(noDb, "better-auth"), /已一併加入資料庫/);
+    assert.match(say(mvp, "mailgun"), /已取代交易信（Resend）/);
+    assert.match(say(mailgun, "mailgun"), /目前沒有寄信服務/);
+    assert.equal(say(mvp, "stripe"), "");
+    assert.equal(say(mvp, "daisyui"), "");
   });
   it("忽略白名單以外的 id", () => {
     assert.ok(!gen.normalize(["; rm -rf /", "__proto__"]).has("__proto__"));
@@ -57,6 +72,8 @@ describe("產出內容", () => {
       for (const text of outputs(selection)) assert.equal(text, gen.sanitize(text));
     }
     assert.equal(gen.sanitize("a\u200Bb\u202Ec\u{E0041}\uFEFFd\n"), "abcd\n");
+    assert.equal(gen.sanitize("a\u00A0b\u3000c\uE000d\u{F0000}e\u2800f\uD800"), "a b cdef");
+    assert.equal(gen.sanitize("中文、「引號」😀"), "中文、「引號」😀");
   });
   it(".env.example 只列已選工具，而且不重複", () => {
     assert.doesNotMatch(gen.envExample(mvp), /STRIPE|MUX/);
@@ -65,12 +82,51 @@ describe("產出內容", () => {
     assert.equal(names.length, new Set(names).size);
     assert.doesNotMatch(gen.envExample(minimal), /=/);
   });
-  it("選資料庫時才附上權限層", () => {
-    assert.match(gen.agentPrompt(mvp), /export function guard\(/);
-    assert.doesNotMatch(gen.agentPrompt(minimal), /export function guard\(|guard\.js/);
+  it("依選擇附上範本檔案，內容逐字相同", () => {
+    const paths = (selection) => gen.attachedFiles(selection).map(([path]) => path);
+    assert.deepEqual(paths(simple), ["next.config.mjs"]);
+    assert.ok(paths(nextauth).includes("lib/db/guard.js") && !paths(nextauth).includes("lib/auth.js"));
+    for (const selection of [mvp, saas, course, daisy, googleOnly, mailgun]) {
+      const prompt = gen.agentPrompt(selection);
+      for (const path of ["lib/auth.js", "lib/db/guard.js", "tests/guard.test.js", "next.config.mjs"]) {
+        assert.ok(prompt.includes(TEMPLATE_SOURCE[path].trimEnd()), path);
+      }
+    }
+    for (const [path, source] of gen.attachedFiles(mvp)) assert.equal(source, TEMPLATE_SOURCE[path]);
+    assert.match(new Map(gen.attachedFiles(mailgun)).get("lib/email.js"), /mailgun\.js/);
+    assert.match(new Map(gen.attachedFiles(googleOnly)).get("lib/email.js"), /isEmailEnabled = \(\) => false/);
+    assert.doesNotMatch(gen.agentPrompt(minimal), /guard\.js/);
   });
-  it("AI 說明檔連到每個快速模板", () => {
-    for (const preset of PRESETS) assert.ok(gen.llmsTxt().includes(`/ai/${preset.id}.txt`));
+  it("附加檔案引用的套件都在安裝清單內", () => {
+    const builtIn = /^(node:|next(\/|$)|react(\/|$)|@\/|\.)/;
+    for (const selection of [mvp, mailgun, googleOnly, nextauth]) {
+      const commands = gen.installCommands(selection).join(" ");
+      for (const [path, source] of gen.attachedFiles(selection)) {
+        for (const [, name] of source.matchAll(/^import .*?from "([^"]+)"|^import "([^"]+)"/gm)) {
+          if (!name || builtIn.test(name)) continue;
+          const root = name.split("/").slice(0, name.startsWith("@") ? 2 : 1).join("/");
+          assert.ok(commands.includes(` ${root}@`), `${path} 引用了 ${root}`);
+        }
+      }
+    }
+  });
+  it("附加檔案的公開檔名不重複，而且只含安全字元", () => {
+    const names = gen.aiFiles().map(([name]) => name);
+    assert.equal(new Set(names).size, names.length);
+    for (const name of names) assert.match(name, /^[\w.-]+\.txt$/);
+    for (const [name, source] of gen.aiFiles()) {
+      assert.ok(Object.values(TEMPLATE_SOURCE).includes(source), `${name} 的內容被改動`);
+    }
+  });
+  it("需要正式網址的服務排在第一次部署之後", () => {
+    const text = gen.deployMd(everything);
+    const deploy = text.indexOf("第一次部署到 Vercel");
+    for (const title of ["設定 Stripe 收款", "建立 Vercel Blob", "設定 Mux 影片"]) assert.ok(text.indexOf(title) > deploy, title);
+    assert.ok(text.indexOf("建立 MongoDB Atlas") < deploy);
+    assert.doesNotMatch(gen.deployMd(simple), /Environment Variables|\.env\.local|localhost/);
+  });
+  it("AI 說明檔連到每個組合", () => {
+    for (const preset of gen.AI_PRESETS) assert.ok(gen.llmsTxt().includes(`/ai/${preset.id}.txt`));
   });
 });
 
@@ -87,7 +143,14 @@ describe("範本網址", () => {
       assert.equal(gen.installCommands(mvp).length, 2);
       assert.match(gen.installCommands(saas).at(-1), /^npm install stripe@/);
       assert.match(gen.installCommands(gen.toggle(mvp, "daisyui"))[0], /--tailwind/);
-      assert.doesNotMatch(gen.agentPrompt(mvp), /export function guard\(/);
+      assert.doesNotMatch(gen.agentPrompt(mvp), /export function guard\(|## 附加檔案/);
+      assert.match(gen.agentPrompt(daisy), /export function guard\(/);
+      // 使用範本時只附上加選工具，不重複也不覆蓋範本原有的內容。
+      assert.doesNotMatch(gen.envExample(saas), /MONGODB_URI|BETTER_AUTH/);
+      assert.match(gen.envExample(saas), /STRIPE_SECRET_KEY=/);
+      assert.match(gen.agentsMd(saas), /^## 加選工具/);
+      assert.doesNotMatch(gen.agentsMd(saas), /資料權限|### Better Auth/);
+      assert.match(gen.agentsMd(mvp), /不需要另外加入/);
     } finally {
       SITE.repoUrl = original;
     }

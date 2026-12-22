@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { TriangleAlertIcon } from "lucide-react";
 import { CopyButton } from "@/components/copy-button";
 import { Button } from "@/components/ui/button";
@@ -19,11 +19,12 @@ import { TEXT } from "@/lib/stack-config";
 
 const LINKS = officialLinks();
 
-function OfficialButton({ href, children }) {
-  if (!href) {
+function OfficialButton({ href, disabled = false, children }) {
+  if (!href || disabled) {
     return (
       <Button variant="outline" disabled>
-        {children}・即將推出
+        {children}
+        {!href && "・即將推出"}
       </Button>
     );
   }
@@ -69,6 +70,8 @@ function CommandList({ commands }) {
 }
 
 export function OutputPanel({ selection }) {
+  const [showPrompt, setShowPrompt] = useState(false);
+  const fits = fitsTemplate(selection);
   const { prompt, commands, files } = useMemo(() => {
     const commands = installCommands(selection);
     return {
@@ -84,18 +87,31 @@ export function OutputPanel({ selection }) {
   }, [selection]);
 
   return (
-    <section aria-label="產出內容" className="min-w-0 space-y-6 lg:sticky lg:top-6 lg:self-start">
+    <section
+      aria-label="產出內容" id="result"
+      className="min-w-0 scroll-mt-4 space-y-6 lg:sticky lg:top-4 lg:-m-1 lg:max-h-[calc(100dvh-2rem)] lg:self-start lg:overflow-y-auto lg:p-1"
+    >
       <div className="space-y-3">
-        <CopyButton text={prompt} label="複製給 AI" size="lg" className="w-full" />
+        <CopyButton text={prompt} label="複製給 AI" size="lg" className="w-full" onFail={() => setShowPrompt(true)} />
+        <details
+          open={showPrompt}
+          onToggle={(event) => setShowPrompt(event.currentTarget.open)}
+          className="space-y-3 text-sm"
+        >
+          <summary className="cursor-pointer rounded-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50">
+            查看會複製的完整內容
+          </summary>
+          {showPrompt && <TextPreview text={prompt} />}
+        </details>
         <div className="grid gap-2 sm:grid-cols-2">
           <OfficialButton href={LINKS.template}>查看範本程式碼</OfficialButton>
-          <OfficialButton href={LINKS.deploy}>Deploy with Vercel</OfficialButton>
+          <OfficialButton href={LINKS.deploy} disabled={!fits}>Deploy with Vercel</OfficialButton>
         </div>
         {LINKS.template && (
           <p className="text-sm text-muted-foreground">
-            {fitsTemplate(selection)
+            {fits
               ? "範本內含核心工具，加選功能由 AI 另外安裝。"
-              : "目前的組合與範本不同，請改用「複製給 AI」。"}
+              : "目前的組合與範本不同，不能直接部署範本，請改用「複製給 AI」。"}
           </p>
         )}
         {notices(selection).map((notice) => (
@@ -107,7 +123,7 @@ export function OutputPanel({ selection }) {
       </div>
 
       <Tabs defaultValue="agents" className="gap-4">
-        <TabsList className="w-full overflow-x-auto">
+        <TabsList className="w-full justify-start overflow-x-auto">
           {files.map((file) => (
             <TabsTrigger key={file.id} value={file.id} className="text-xs sm:text-sm">
               {file.label}

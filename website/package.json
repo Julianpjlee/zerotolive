@@ -5,7 +5,8 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build && node scripts/postbuild.mjs",
-    "test": "node --test tests/*.test.js"
+    "test": "node --test tests/*.test.js",
+    "test:browser": "node --test tests/site.browser.js"
   },
   "dependencies": {
     "class-variance-authority": "^0.7.1",
@@ -20,10 +21,11 @@
   },
   "devDependencies": {
     "@tailwindcss/turbopack": "4.3.3",
+    "playwright": "1.63.0",
     "tailwindcss": "4.3.3"
   },
   "type": "module",
   "engines": {
-    "node": ">=20.19"
+    "node": ">=22.12"
   }
 }

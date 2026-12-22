@@ -2,13 +2,14 @@ import Link from "next/link";
 import { AuthShell } from "@/components/auth-shell";
 import { ResetPasswordForm } from "@/components/password-forms";
 
-export const metadata = { title: "重設密碼" };
+// 網址含有一次性連結，不讓瀏覽器把它傳給其他網頁。
+export const metadata = { title: "設定密碼", referrer: "no-referrer" };
 
 export default async function ResetPasswordPage({ searchParams }) {
   const { token } = await searchParams;
 
   return (
-    <AuthShell title="重設密碼" description="請輸入新的密碼">
+    <AuthShell title="設定密碼" description="請輸入新的密碼">
       {typeof token === "string" ? (
         <ResetPasswordForm token={token} />
       ) : (

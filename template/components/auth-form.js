@@ -1,23 +1,18 @@
 "use client";
 
 import { useState } from "react";
+import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/field";
 import { authClient } from "@/lib/auth-client";
+import { authMessage } from "@/lib/auth-messages";
 
-const ERROR_MESSAGES = {
-  INVALID_EMAIL_OR_PASSWORD: "信箱或密碼不正確",
-  EMAIL_NOT_VERIFIED: "信箱尚未驗證，我們已重新寄出驗證信",
-  PASSWORD_TOO_SHORT: "密碼至少需要 8 個字元",
-};
-
-const messageOf = (error) => ERROR_MESSAGES[error.code] ?? "操作失敗，請稍後再試";
-
-export function AuthForm({ mode, googleEnabled }) {
+export function AuthForm({ mode, googleEnabled, emailEnabled = true, notice = "" }) {
   const isSignUp = mode === "sign-up";
+  const router = useRouter();
   const [pending, setPending] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState(notice);
   const [sentTo, setSentTo] = useState("");
 
   async function submit(event) {
@@ -26,50 +21,71 @@ export function AuthForm({ mode, googleEnabled }) {
     setPending(true);
     setError("");
 
+    // 註冊時不收密碼：密碼由信箱主人點開信中連結後設定。
     const { error } = isSignUp
-      ? await authClient.signUp.email({ name, email, password, callbackURL: "/dashboard" })
-      : await authClient.signIn.email({ email, password, callbackURL: "/dashboard" });
+      ? await authClient.$fetch("/sign-up/email", { method: "POST", body: { name, email, password: "" } })
+      : await authClient.signIn.email({ email, password });
 
     setPending(false);
-    if (error) setError(messageOf(error));
+    if (error) setError(authMessage(error));
     else if (isSignUp) setSentTo(email);
+    else {
+      router.push("/dashboard");
+      router.refresh();
+    }
   }
 
   async function signInWithGoogle() {
     setError("");
-    const { error } = await authClient.signIn.social({ provider: "google", callbackURL: "/dashboard" });
-    if (error) setError(messageOf(error));
+    const { error } = await authClient.signIn.social({
+      provider: "google",
+      callbackURL: "/dashboard",
+      errorCallbackURL: "/sign-in",
+    });
+    if (error) setError(authMessage(error));
   }
 
   if (sentTo) {
     return (
-      <p role="status" className="text-sm">
-        如果 {sentTo} 可以註冊，你會收到一封驗證信。點擊信中的連結即可登入。
-      </p>
+      <div className="grid gap-4 text-sm">
+        <p role="status" className="break-words">
+          已寄信到 {sentTo}。請點信中的連結設定密碼，完成後就能登入。
+        </p>
+        <p className="text-muted-foreground">沒收到？請先檢查垃圾信匣，再重新寄送。</p>
+        <Button type="button" variant="outline" onClick={() => setSentTo("")}>
+          重新填寫並寄送
+        </Button>
+      </div>
     );
   }
 
+  const showForm = !isSignUp || emailEnabled;
+
   return (
     <div className="grid gap-5">
-      <form onSubmit={submit} className="grid gap-4">
-        {isSignUp && <Field label="名稱" name="name" autoComplete="name" maxLength={80} />}
-        <Field label="信箱" name="email" type="email" autoComplete="email" />
-        <Field
-          label="密碼"
-          name="password"
-          type="password"
-          minLength={8}
-          autoComplete={isSignUp ? "new-password" : "current-password"}
-        />
-        {error && (
-          <p role="alert" className="text-sm text-destructive">
-            {error}
-          </p>
-        )}
-        <Button type="submit" disabled={pending}>
-          {pending ? "處理中…" : isSignUp ? "註冊" : "登入"}
-        </Button>
-      </form>
+      {!showForm && (
+        <p role="alert" className="text-sm text-destructive">
+          {authMessage({ code: "EMAIL_NOT_CONFIGURED" })}
+        </p>
+      )}
+      {showForm && (
+        // method="post"：關閉 JavaScript 時也不會把密碼放進網址。
+        <form method="post" onSubmit={submit} className="grid gap-4">
+          {isSignUp && <Field label="名稱" name="name" autoComplete="name" maxLength={80} />}
+          <Field label="信箱" name="email" type="email" autoComplete="email" />
+          {!isSignUp && (
+            <Field label="密碼" name="password" type="password" autoComplete="current-password" />
+          )}
+          {error && (
+            <p role="alert" className="text-sm text-destructive">
+              {error}
+            </p>
+          )}
+          <Button type="submit" disabled={pending}>
+            {pending ? "處理中…" : isSignUp ? "寄送註冊信" : "登入"}
+          </Button>
+        </form>
+      )}
 
       {googleEnabled && (
         <Button type="button" variant="outline" onClick={signInWithGoogle}>
