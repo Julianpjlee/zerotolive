@@ -20,8 +20,12 @@ function isSame(received, expected) {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-// 商品名稱只留下文字、數字與空白，避免特殊符號讓簽章或付款頁出錯。
-const cleanText = (text) => [...text.replace(/[^\\p{L}\\p{N} ]/gu, " ").trim()].slice(0, 50).join("");
+// 商品名稱只留下文字、數字、空白、句點與連字號，避免特殊符號讓簽章或付款頁出錯。
+function cleanText(text) {
+  const result = [...text.replace(/[^\\p{L}\\p{N} .-]/gu, " ").trim()].slice(0, 50).join("");
+  if (!result) throw new Error("商品名稱必須包含文字或數字");
+  return result;
+}
 
 const toAmount = (value) => (/^[1-9]\\d{0,9}$/.test(String(value)) ? Number(value) : null);
 `;
@@ -182,6 +186,7 @@ export const ACKNOWLEDGE = "OK";
 
 const PRODUCTS = `// 商品與價格（新台幣整數）只寫在這裡，不接受瀏覽器傳來的金額。
 // days：選填，付款後可使用的天數；不填代表買斷。
+// 已經有人買過的商品不要刪除，也不要改名稱左邊的代號，否則買過的人會失去權限。停售時加上 hidden: true。
 export const PRODUCTS = {
   basic: { name: "基本方案", amount: 100, days: 30 },
 };
@@ -214,19 +219,21 @@ import { PRODUCTS } from "./products.js";
 const DAY = 24 * 60 * 60 * 1000;
 const findProduct = (id) => (typeof id === "string" && Object.hasOwn(PRODUCTS, id) ? PRODUCTS[id] : null);
 
-// 每次付款都建立新訂單，因為金流不接受重複的訂單編號。
+// 回傳 { checkout } 或 { error }。每次付款都建立新訂單，因為金流不接受重複的訂單編號。
 export async function startCheckout(session, productId) {
   const product = findProduct(productId);
-  if (!product) throw new Error("沒有這個商品");
+  if (!product || product.hidden) throw new Error("沒有這個商品");
   if (!Number.isSafeInteger(product.amount) || product.amount < 1) throw new Error("商品金額必須是正整數");
+  if (!product.days && (await hasPurchased(session, productId))) return { error: "你已經購買過，不需要再付款" };
   const orderNo = randomBytes(10).toString("hex");
-  await guard(Order, session).create({ orderNo, productId, amount: product.amount, live: isLive() });
-  return createCheckout({
+  const checkout = createCheckout({
     orderNo,
     amount: product.amount,
     itemName: product.name,
     email: session.user.email ?? undefined,
   });
+  await guard(Order, session).create({ orderNo, productId, amount: product.amount, live: isLive() });
+  return { checkout };
 }
 
 // 只能傳入 readNotification() 驗證過的結果。訂單編號、金額與環境都相符才會改成已付款。
@@ -251,7 +258,10 @@ export async function hasPurchased(session, productId) {
   });
   if (!product.days) return orders.length > 0;
   let until = 0;
-  for (const { paidAt } of orders.reverse()) until = Math.max(until, paidAt.getTime()) + product.days * DAY;
+  // 人工補登的訂單可能沒有付款時間，改用建立時間計算。
+  for (const { paidAt, createdAt } of orders.reverse()) {
+    until = Math.max(until, new Date(paidAt ?? createdAt).getTime()) + product.days * DAY;
+  }
   return until > Date.now();
 }
 `;
@@ -265,7 +275,7 @@ export async function POST(request) {
   const notification = body.length <= 20_000 ? readNotification(body) : null;
   if (!notification) return new Response("invalid", { status: 400 });
 
-  // 資料庫出錯時會回應 500，讓金流公司稍後重送。
+  // 資料庫出錯時會回應 500。綠界會稍後重送；藍新不保證重送，要到後台核對。
   if (notification.paid && !(await settlePayment(notification))) {
     console.error("付款通知與訂單不符，請到金流後台核對：", notification.orderNo);
   }
@@ -283,7 +293,7 @@ export async function startPayment(productId) {
   const session = await requireSession();
   if (!isPaymentEnabled()) return { error: "付款功能尚未設定完成" };
   try {
-    return { checkout: await startCheckout(session, productId) };
+    return await startCheckout(session, productId);
   } catch (error) {
     console.error("建立訂單失敗：", error);
     return { error: "目前無法付款，請稍後再試" };
@@ -554,6 +564,26 @@ describe("訂單", { skip: !databaseUri && "沒有設定 TEST_MONGODB_URI" }, ()
     await guard(Order, buyer).update(_id, { status: "refunded" });
     assert.equal(await settlePayment(paid), false);
     assert.equal(await hasPurchased(buyer, productId), false);
+  });
+  it("人工補登的訂單只改狀態也能生效", async () => {
+    await startCheckout(buyer, productId);
+    const [{ _id }] = await orders();
+    await guard(Order, buyer).update(_id, { status: "paid" });
+    assert.equal(await hasPurchased(buyer, productId), true);
+  });
+  it("買斷的商品不能重複購買，停售後買過的人仍可使用", async () => {
+    PRODUCTS.paymentTest = { name: "測試買斷 1.5", amount: 100 };
+    try {
+      await startCheckout(buyer, "paymentTest");
+      const [{ orderNo, amount }] = await orders();
+      await settlePayment({ orderNo, amount, tradeNo: "t1" });
+      assert.match((await startCheckout(buyer, "paymentTest")).error, /已經購買過/);
+      PRODUCTS.paymentTest.hidden = true;
+      assert.equal(await hasPurchased(buyer, "paymentTest"), true);
+      await assert.rejects(startCheckout(other, "paymentTest"), /沒有這個商品/);
+    } finally {
+      delete PRODUCTS.paymentTest;
+    }
   });
   it("不接受清單以外的商品", async () => {
     for (const id of ["none", "__proto__", { $ne: null }, undefined]) {
