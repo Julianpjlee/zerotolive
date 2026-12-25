@@ -1,20 +1,11 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 
-/* 預設跟隨系統；按下切換鈕後以 data-theme 為準（只存在頁面記憶體）。 */
-@custom-variant dark {
-  @media (prefers-color-scheme: dark) {
-    &:where(:root:not([data-theme="light"]) *) {
-      @slot;
-    }
-  }
-  &:where([data-theme="dark"] *) {
-    @slot;
-  }
-}
+/* 預設白色；按下切換鈕後才用深色（data-theme 只存在頁面記憶體）。 */
+@custom-variant dark (&:where([data-theme="dark"] *));
 
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
   --radius: 0.625rem;
   --background: light-dark(oklch(1 0 0), oklch(0.145 0 0));
   --foreground: light-dark(oklch(0.145 0 0), oklch(0.985 0 0));
