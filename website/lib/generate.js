@@ -447,11 +447,14 @@ ${AI_PRESETS.map((preset) => `- [${preset.name}](${link(preset)}): ${preset.desc
 export function officialLinks() {
   const url = templateUrl();
   if (!url) return { template: null, deploy: null };
+  // Vercel 的按鈕只認分支：網址放 commit 編號時會自動改用 main（2026-12 實測）。
+  // 所以這裡如實寫 main，不假裝固定版本；固定版本只適用於「查看範本程式碼」與給 AI 的安裝指令。
+  const main = `${SITE.repoUrl}/tree/main/${SITE.templateDir}`;
   const query = new URLSearchParams({
-    "repository-url": url,
+    "repository-url": main,
     env: TEMPLATE_ENV.join(","),
     envDescription: "各變數說明請見範本的 .env.example",
-    envLink: `${SITE.repoUrl}/blob/${SITE.templateRef}/${SITE.templateDir}/.env.example`,
+    envLink: `${SITE.repoUrl}/blob/main/${SITE.templateDir}/.env.example`,
   });
   return { template: url, deploy: `https://vercel.com/new/clone?${query}` };
 }

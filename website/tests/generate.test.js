@@ -256,6 +256,10 @@ describe("範本網址", () => {
 
       SITE.repoUrl = "https://github.com/example/site";
       assert.ok(gen.installCommands(mvp)[0].includes(` --example https://github.com/example/site/tree/${SITE.templateRef}/template `));
+      // Vercel 的按鈕只認分支，網址必須如實指向 main，不能放 commit 編號。
+      const links = gen.officialLinks();
+      assert.equal(new URL(links.deploy).searchParams.get("repository-url"), "https://github.com/example/site/tree/main/template");
+      assert.ok(links.template.includes(`/tree/${SITE.templateRef}/`));
       // 範本固定在 commit 編號或版本標籤，不直接跟著分支變動。
       assert.match(SITE.templateRef, /^([0-9a-f]{40}|v\d+\.\d+\.\d+)$/);
       assert.equal(gen.installCommands(mvp).length, 2);
