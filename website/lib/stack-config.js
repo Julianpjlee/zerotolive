@@ -10,7 +10,7 @@ export const SITE = {
   url: "",
   // 本專案公開後的 GitHub 網址，例如 "https://github.com/你的帳號/zerotolive"
   // 留空時，兩個官方按鈕會顯示「即將推出」，安裝指令改為從零建立。
-  repoUrl: "",
+  repoUrl: "https://github.com/Julianpjlee/zerotolive",
   // 範本所在的子資料夾；使用者與 AI 只會複製這個資料夾
   templateDir: "template",
   // 使用者會拿到的範本版本。公開後請改成固定標籤，例如 "v1.0.0"，避免 main 一變動就影響新使用者
