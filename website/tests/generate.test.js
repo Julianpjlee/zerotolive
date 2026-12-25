@@ -223,7 +223,8 @@ describe("實測後補上的說明", () => {
   });
   it("沒有資料庫的組合不會出現資料庫規則", () => {
     assert.doesNotMatch(gen.agentsMd(pick()), /資料庫/);
-    assert.match(gen.agentsMd(pick("mongodb")), /使用自己的資料庫與登入[^]*連線只能在第一次使用時建立/);
+    assert.match(gen.agentsMd(pick("mongodb")), /使用自己的帳號、資料庫與密鑰[^]*連線只能在第一次使用時建立/);
+    assert.match(gen.agentsMd(pick("stripe")), /使用自己的帳號、資料庫與密鑰/);
     assert.match(gen.agentsMd(pick("resend")), /連線只能在第一次使用時建立/);
   });
   it("付費內容的規則不互相矛盾", () => {
@@ -233,13 +234,15 @@ describe("實測後補上的說明", () => {
   });
   it("選用服務補上缺少的變數與設定", () => {
     assert.match(gen.envExample(pick("mux")), /MUX_SIGNING_KEY=\n[^]*MUX_PRIVATE_KEY=/);
-    assert.match(gen.envExample(pick("upstash-qstash")), /QSTASH_URL=/);
+    assert.match(gen.envExample(pick("upstash-qstash")), /QSTASH_URL=https:\/\/qstash\.upstash\.io\n/);
     assert.match(gen.agentsMd(pick("cloudfront")), /signableHeaders/);
     assert.match(gen.deployMd(pick("cloudfront")), /CORS/);
     for (const id of ["clarity", "posthog", "crisp", "google-analytics"]) {
       assert.match(gen.agentsMd(pick(id)), /只在正式環境載入，並依當地法規取得訪客同意/, id);
     }
-    assert.match(gen.deployMd(pick()), /gh repo create[^]*npx vercel[^]*Domains/);
+    assert.match(gen.deployMd(pick()), /gh repo create[^]*npx vercel link[^]*npx vercel --prod[^]*Domains/);
+    // 有環境變數時，先建立專案、填好變數，再部署。
+    assert.match(gen.deployMd(pick("resend")), /npx vercel link[^]*Environment Variables[^]*npx vercel --prod/);
   });
 });
 

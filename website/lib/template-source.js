@@ -84,6 +84,7 @@ const scopeStorage = (globalThis.__guardScope ??= new AsyncLocalStorage());
 const PUBLIC_WHEN = Symbol.for("guard.publicWhen");
 const VERIFIED_KEY = Symbol.for("guard.verifiedKey");
 const GUARDED = Symbol.for("guard.guarded");
+const INDEX_RETRY = Symbol.for("guard.indexRetry");
 
 const FILTER_HOOKS = [
   "find",
@@ -228,8 +229,13 @@ function assertGuarded(Model) {
 const hasField = (Model, field) => Object.hasOwn(Model.schema.paths, field);
 
 // 公開讀取時，不回傳的欄位（ownerId 與 select: false）也不能拿來篩選或排序，否則可以一次一次猜出內容。
-const isHidden = (Model, field, projection) =>
-  Boolean(projection) && (projection[field] === 0 || Model.schema.path(field).options.select === false);
+function isHidden(Model, field, projection) {
+  if (!projection) return false;
+  const path = Model.schema.path(field);
+  // 陣列欄位的 select: false 也可能寫在元素上，例如 [{ type: String, select: false }]。
+  const element = path.embeddedSchemaType ?? path.caster;
+  return projection[field] === 0 || path.options.select === false || element?.options?.select === false;
+}
 
 // 查詢條件只能使用 model 裡有的欄位，打錯字時會拋錯，不會變成沒有條件。
 function filterFields(Model, filter, projection) {
@@ -241,14 +247,30 @@ function filterFields(Model, filter, projection) {
   return fields;
 }
 
+const INDEX_RETRY_MS = 30_000;
+const INDEX_HINTS = {
+  11000: "unique 欄位已有重複的資料，請先清除重複的資料",
+  85: "資料庫裡有同名但設定不同的舊索引，請到 Atlas 的 Indexes 刪除舊索引",
+  86: "資料庫裡有同名但設定不同的舊索引，請到 Atlas 的 Indexes 刪除舊索引",
+};
+
 // 連線並等索引建好。全新的資料庫若沒等，同時寫入的重複資料會讓 unique 索引建不起來，之後也不會再擋重複。
+// 索引建不起來時，這個 model 的讀寫都會拋錯，直到問題排除；每 30 秒才重試一次，避免每個請求都重建索引。
 async function ready(Model) {
   await connectDb();
   try {
     await Model.init();
   } catch (cause) {
-    Model.$init = undefined; // 清掉失敗的結果，修好資料後下次會重試。
-    const error = new GuardError(\`\${Model.modelName} 的索引建立失敗。多半是 unique 欄位已有重複資料，請先清除重複的資料\`);
+    if (!Model[INDEX_RETRY]) {
+      Model[INDEX_RETRY] = setTimeout(() => {
+        Model[INDEX_RETRY] = undefined;
+        Model.$init = undefined;
+      }, INDEX_RETRY_MS);
+      Model[INDEX_RETRY].unref?.();
+    }
+    const hint = INDEX_HINTS[cause?.code];
+    if (!hint) throw cause; // 連線逾時、權限不足等其他錯誤，維持原本的訊息。
+    const error = new GuardError(\`\${Model.modelName} 的索引建立失敗：\${hint}\`);
     error.cause = cause;
     throw error;
   }
@@ -421,6 +443,7 @@ const Item = defineModel(
     tags: { type: [String], default: undefined },
     published: { type: Boolean, default: false },
     secret: { type: String, select: false },
+    notes: [{ type: String, select: false }],
   },
   { publicWhen: { published: true } },
 );
@@ -668,6 +691,8 @@ describe("資料隔離（需要 TEST_MONGODB_URI）", { skip: !databaseUri }, ()
     await assert.rejects(visitor.list({ filter: { secret: "s3cret" } }), GuardError);
     await assert.rejects(visitor.list({ sort: { secret: 1 } }), GuardError);
     await assert.rejects(visitor.count({ ownerId: "bob" }), GuardError);
+    await assert.rejects(visitor.count({ notes: "x" }), GuardError);
+    await assert.rejects(visitor.list({ sort: { notes: 1 } }), GuardError);
     // 擁有者自己仍然可以用它篩選。
     assert.equal(await guard(Item, bob).count({ secret: "s3cret" }), 1);
     await guard(Item, bob).remove(open._id);
@@ -679,6 +704,17 @@ describe("資料隔離（需要 TEST_MONGODB_URI）", { skip: !databaseUri }, ()
     assert.equal(results.filter((result) => result.status === "fulfilled").length, 1);
     assert.equal(await guard(Unique, alice).count({ code: "same" }), 1);
     await mongoose.connection.dropCollection(Unique.collection.name);
+  });
+
+  it("unique 欄位已有重複資料時，讀寫都會拋出說明原因的錯誤", async () => {
+    const name = \`GuardTestDup\${Date.now()}\`;
+    const Loose = defineModel(name, { code: String });
+    await guard(Loose, alice).create({ code: "same" });
+    await guard(Loose, alice).create({ code: "same" });
+    const Strict = defineModel(name, { code: { type: String, unique: true } });
+    await assert.rejects(guard(Strict, alice).count(), /索引建立失敗：unique 欄位已有重複的資料/);
+    await assert.rejects(guard(Strict, alice).create({ code: "other" }), GuardError);
+    await mongoose.connection.dropCollection(Strict.collection.name);
   });
 
   it("無效 id 不會拋錯", async () => {
@@ -765,9 +801,10 @@ const limitProfile = async (user) => ({
   },
 });
 
-// Google 回傳「信箱未驗證」時不建立帳號。否則別人可以先用你的信箱建立帳號，等你啟用後再用同一個 Google 帳號登入。
+// 只有信箱註冊可以建立未驗證的帳號。Google 等登入方式回報「信箱未驗證」時一律不建立，
+// 否則別人可以先用你的信箱建立帳號，等你啟用後再用同一個 Google 帳號登入。
 const createProfile = async (user, ctx) =>
-  ctx?.path?.startsWith("/callback/") && !user.emailVerified ? false : limitProfile(user);
+  !user.emailVerified && ctx?.path !== "/sign-up/email" ? false : limitProfile(user);
 
 /**
  * 註冊流程：只收姓名與信箱，密碼由信箱主人點開信中連結後自己設定。
@@ -952,7 +989,8 @@ async function createAuth() {
     },
     socialProviders:
       GOOGLE_CLIENT_ID && GOOGLE_CLIENT_SECRET
-        ? { google: { clientId: GOOGLE_CLIENT_ID, clientSecret: GOOGLE_CLIENT_SECRET } }
+        ? // 範本只用轉址方式登入，所以關閉直接送出 Google 憑證（id token）的登入入口。
+          { google: { clientId: GOOGLE_CLIENT_ID, clientSecret: GOOGLE_CLIENT_SECRET, disableIdTokenSignIn: true } }
         : {},
     databaseHooks: { user: { create: { before: createProfile }, update: { before: limitProfile } } },
     hooks: { before: beforeAuth, after: afterAuth },
@@ -1581,6 +1619,9 @@ describe("登入流程", () => {
     assert.equal((await post("/reset-password", { newPassword: "owner-pass-1", token })).status, 200);
     assert.match(await googleSignIn(name, "unverified"), /\\/sign-in\\?error=/);
     assert.equal((await signIn(email, "owner-pass-1")).status, 200);
+    // 直接送出 Google 憑證的登入入口已關閉，不能繞過上面的檢查。
+    const direct = await post("/sign-in/social", { provider: "google", idToken: { token: "x.y.z" } });
+    assert.ok(direct.status >= 400 && cookies(direct) === "", \`id token 登入應該被拒絕：\${direct.status}\`);
     // 信箱已驗證的 Google 帳號可以正常登入同一個帳號。
     assert.match(await googleSignIn(name, "verified"), /\\/dashboard$/);
   });

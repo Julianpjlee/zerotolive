@@ -22,6 +22,7 @@ const Item = defineModel(
     tags: { type: [String], default: undefined },
     published: { type: Boolean, default: false },
     secret: { type: String, select: false },
+    notes: [{ type: String, select: false }],
   },
   { publicWhen: { published: true } },
 );
@@ -269,6 +270,8 @@ describe("資料隔離（需要 TEST_MONGODB_URI）", { skip: !databaseUri }, ()
     await assert.rejects(visitor.list({ filter: { secret: "s3cret" } }), GuardError);
     await assert.rejects(visitor.list({ sort: { secret: 1 } }), GuardError);
     await assert.rejects(visitor.count({ ownerId: "bob" }), GuardError);
+    await assert.rejects(visitor.count({ notes: "x" }), GuardError);
+    await assert.rejects(visitor.list({ sort: { notes: 1 } }), GuardError);
     // 擁有者自己仍然可以用它篩選。
     assert.equal(await guard(Item, bob).count({ secret: "s3cret" }), 1);
     await guard(Item, bob).remove(open._id);
@@ -280,6 +283,17 @@ describe("資料隔離（需要 TEST_MONGODB_URI）", { skip: !databaseUri }, ()
     assert.equal(results.filter((result) => result.status === "fulfilled").length, 1);
     assert.equal(await guard(Unique, alice).count({ code: "same" }), 1);
     await mongoose.connection.dropCollection(Unique.collection.name);
+  });
+
+  it("unique 欄位已有重複資料時，讀寫都會拋出說明原因的錯誤", async () => {
+    const name = `GuardTestDup${Date.now()}`;
+    const Loose = defineModel(name, { code: String });
+    await guard(Loose, alice).create({ code: "same" });
+    await guard(Loose, alice).create({ code: "same" });
+    const Strict = defineModel(name, { code: { type: String, unique: true } });
+    await assert.rejects(guard(Strict, alice).count(), /索引建立失敗：unique 欄位已有重複的資料/);
+    await assert.rejects(guard(Strict, alice).create({ code: "other" }), GuardError);
+    await mongoose.connection.dropCollection(Strict.collection.name);
   });
 
   it("無效 id 不會拋錯", async () => {

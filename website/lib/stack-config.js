@@ -166,7 +166,7 @@ export const TOOLS = [
       "Better Auth 的 MongoDB 轉接器使用原生驅動。登入相關資料只能由 Better Auth 存取，其他程式不得直接讀寫。它和 Mongoose 各有一組連線，兩邊都要保留 `maxPoolSize: 5`。",
       "正式環境的登入限流使用資料庫儲存（`rateLimit.storage: \"database\"`），不要用記憶體。",
       "修改密碼的 API 預設關閉（`disabledPaths`）。要提供修改密碼時才移除，並要求 `revokeOtherSessions: true`，同時刪除該使用者還沒用過的重設連結。",
-      "不要放寬 `lib/auth.js` 對第三方登入的檢查：Google 回報信箱未驗證時不建立帳號。加入其他登入方式前，先確認它會驗證信箱。",
+      "不要放寬 `lib/auth.js` 對第三方登入的檢查：Google 回報信箱未驗證時不建立帳號，也不開放直接送出 Google 憑證的登入（`disableIdTokenSignIn`）。加入其他登入方式前，先確認它會驗證信箱。",
     ],
     deploy: {
       after: true,
@@ -397,7 +397,8 @@ export const TOOLS = [
     ],
     rules: [
       "S3 儲存桶保持私有，只透過 CloudFront 對外；上傳前確認登入狀態，並使用短效的預簽網址。",
-      "預簽網址預設只簽 `host`，類型與大小都不會被限制。伺服器先檢查類型與大小，在 `PutObjectCommand` 傳入 `ContentType` 與 `ContentLength`，並在 `getSignedUrl()` 傳入 `signableHeaders: new Set([\"content-type\", \"content-length\"])`；瀏覽器上傳時要送出相同的 `Content-Type`。寫測試確認換一種類型或大小上傳會被拒絕。",
+      "檔案路徑（key）由伺服器產生：用使用者 id 當前綴，加上隨機字串，不採用瀏覽器傳來的路徑或檔名，否則使用者可以覆蓋別人的檔案。類型只接受明確列出的清單，不接受 `text/html` 與 SVG。",
+      "只傳入 `ContentType` 時，預簽網址不會限制類型，大小也沒有限制。伺服器先檢查類型與大小，在 `PutObjectCommand` 傳入 `ContentType` 與 `ContentLength`，並在 `getSignedUrl()` 傳入 `signableHeaders: new Set([\"content-type\", \"content-length\"])`；瀏覽器上傳時要送出相同的 `Content-Type`。寫測試確認換一種類型或大小上傳會被拒絕。",
       "建立 `S3Client` 時設定 `requestChecksumCalculation: \"WHEN_REQUIRED\"`，否則預簽網址會帶入空內容的檢查碼，部分 S3 相容服務會拒絕上傳。",
       "瀏覽器直接上傳到 S3 時，在 `next.config.mjs` 的 `connect-src` 加入該儲存桶的網址（`https://儲存桶名稱.s3.區域.amazonaws.com`），不要開放整個 `amazonaws.com`。",
     ],
@@ -478,18 +479,19 @@ export const TOOLS = [
       ["QSTASH_TOKEN", "QStash Token"],
       ["QSTASH_CURRENT_SIGNING_KEY", "目前的簽章密鑰"],
       ["QSTASH_NEXT_SIGNING_KEY", "下一組簽章密鑰"],
-      ["QSTASH_URL", "選填：美國區帳號填 https://qstash-us-east-1.upstash.io，歐洲區留空。Token 與簽章密鑰也要用同一區的"],
+      ["QSTASH_URL", "歐洲區帳號維持預設值；美國區改成 https://qstash-us-east-1.upstash.io。不要留空。Token 與簽章密鑰也要用同一區的", "https://qstash.upstash.io"],
     ],
     rules: [
       "接收 QStash 的路由必須驗證簽章，並能承受同一則訊息重複送達。",
-      "簽章驗證用 `Receiver`，在處理請求時才建立，並傳入這個路由的完整網址（`url`）。不要在檔案最外層使用 `verifySignatureAppRouter()`，沒有金鑰時會無法建置。",
+      "簽章驗證用 `Receiver`，在處理請求時才建立。不要在檔案最外層使用 `verifySignatureAppRouter()`，沒有金鑰時會無法建置。",
+      "驗證時一定要傳入 `url`：用設定好的正式網址加上這個路由的路徑組成，不要用 `request.url`。出現 invalid subject 時是網址不一致，修正網址，不要省略 `url`，否則別的路由的簽章也會通過。不要開啟 `devMode`。",
     ],
     deploy: {
       title: "設定 Upstash QStash",
       link: "https://console.upstash.com/qstash",
       steps: [
         "從 QStash 頁面複製 Token 與兩組簽章密鑰。",
-        "帳號在美國區時，另外把 `QSTASH_URL` 設為 `https://qstash-us-east-1.upstash.io`；沒有設定時，套件會連到歐洲區。",
+        "帳號在美國區時，把 `QSTASH_URL` 改成 `https://qstash-us-east-1.upstash.io`；歐洲區維持 `https://qstash.upstash.io`。",
       ],
     },
   },
@@ -645,9 +647,9 @@ export const TOOLS = [
     rules: [
       "使用 electron-builder 打包。桌面程式只放在 `electron/` 資料夾，視窗載入已部署的正式網址。",
       "electron-builder 預設會把整個專案放進 App，包含 `.env.local` 與網站原始碼，而安裝檔任何人都能解開。在 `package.json` 的 `build` 設定 `\"files\": [\"electron/**/*\", \"package.json\", \"!node_modules/**\"]` 與 `\"directories\": { \"output\": \"dist-electron\" }`，並在 `.gitignore` 加上 `/dist-electron/`。",
-      "每次打包後執行 `npx asar list`，檢查 `dist-electron` 裡的 `app.asar`：只能有 `electron/` 與 `package.json`。出現 `.env`、`app/`、`lib/`、`.next` 或 `node_modules` 時不得發佈，先修正設定再重新打包。",
-      "保持 `contextIsolation` 與 `sandbox` 開啟、`nodeIntegration` 關閉，並阻擋前往其他網域。",
-      "阻擋其他網域時，第三方付款頁與 Google 登入也會被擋。付款頁只放行該金流的官方網域；Google 可能拒絕在 App 視窗內登入，先告訴使用者這項限制，App 內改用信箱登入。",
+      "打包使用 `npx electron-builder --publish never`，並在 `build` 設定 `\"npmRebuild\": false`。每次打包後檢查 `app.asar`：Windows 與 Linux 執行 `npx asar list dist-electron/平台-unpacked/resources/app.asar`，macOS 的檔案在 `dist-electron/mac*/App名稱.app/Contents/Resources/app.asar`。裡面只能有 `electron/` 與 `package.json`。出現 `.env`、`app/`、`lib/`、`.next` 或 `node_modules` 時不得發佈，先修正設定再重新打包。",
+      "保持 `contextIsolation` 與 `sandbox` 開啟、`nodeIntegration` 關閉，並阻擋前往其他網域。用 `setWindowOpenHandler` 拒絕新視窗，用 `setPermissionRequestHandler` 預設拒絕權限要求；不要提供 preload API 給自己網站以外的頁面。",
+      "付款與 Google 登入不要在 App 視窗內進行：信用卡驗證會轉到各家銀行的網域，無法逐一放行，Google 也可能拒絕在 App 視窗內登入。不要為此放寬網域限制，改用 `shell.openExternal` 以系統瀏覽器開啟自己網站的付款或登入頁（只允許自己網站的 https 網址），並先告訴使用者：付款完成後要回到 App 重新整理，App 內登入請用信箱。",
     ],
     deploy: {
       title: "打包 Electron 桌面 App",
@@ -667,8 +669,8 @@ export const TOOLS = [
     packages: ["@capacitor/core@9", "@capacitor/ios@9", "@capacitor/android@9"],
     devPackages: ["@capacitor/cli@9"],
     rules: [
-      "手機 App 的介面需另外以靜態檔打包，並呼叫已部署網站的 API；不把伺服器密鑰打包進 App。",
-      "網站的登入只接受來自同一個網站的請求，App 內呼叫登入 API 會被拒絕（403），也沒有開放跨來源（CORS）。需要會員功能的 App 目前不支援：先告訴使用者，不要自行放寬 `trustedOrigins`、加上 CORS 或關閉來源檢查。",
+      "手機 App 的介面需另外以靜態檔打包，不把伺服器密鑰打包進 App。App 只能呼叫已部署網站上不需要登入的公開 API；這些路由要另外為 App 的來源（`https://localhost`、`capacitor://localhost`）加上 CORS，不帶 cookie。",
+      "網站的登入只接受來自同一個網站的請求，App 內呼叫登入 API 會被拒絕（403）。需要會員功能的 App 目前不支援：先告訴使用者，不要自行放寬 `trustedOrigins`、替登入或需要登入的路由加上 CORS，或關閉來源檢查。",
     ],
     deploy: {
       title: "打包 Capacitor 手機 App",
@@ -756,7 +758,7 @@ export const TEXT = {
   principles: [
     "不得自行引入清單以外的套件或服務。確實需要時，先說明理由並取得使用者同意。",
     // needs：只有選了這個工具（"env" 代表任何需要環境變數的工具）才會寫進規範。
-    { needs: "mongodb", text: "這個網站使用自己的資料庫與登入，不與其他網站共用帳號、資料庫或密鑰。" },
+    { needs: "env", text: "這個網站使用自己的帳號、資料庫與密鑰，不與其他網站共用。" },
     "不得讀取、輸出、提交或外傳 `.env`、`.env.local` 或任何密鑰。需要確認時，只檢查變數是否存在。",
     "新增環境變數時，只更新 `.env.example` 的名稱與說明，由使用者自行填值。",
     "只有可以公開的值才能使用 `NEXT_PUBLIC_` 前綴。",
@@ -777,9 +779,9 @@ export const TEXT = {
     "`publicReader()` 不會回傳擁有者。需要顯示作者時，在資料中另存使用者同意公開的顯示名稱。",
     "`create()` 與 `update()` 只接受單純的值與單純值的陣列；巢狀物件請拆成多個欄位或另一個 model。",
     "付費內容不要設定 `publicWhen`。由頁面或 Server Action 先在伺服器確認購買紀錄，通過後才透過權限層讀取，並補測試。",
-    "`publicReader()` 會回傳公開資料的所有欄位。不想公開的欄位在 schema 設定 `select: false`，這些欄位也不能用來篩選或排序。",
+    "`publicReader()` 會回傳公開資料的所有欄位。不想公開的內容放在另一個沒有 `publicWhen` 的 model，不要和公開資料放在一起。",
     "可以重複建立的資料要有每人筆數上限：先新增，再用 `count()` 檢查，超過就刪除剛新增的那一筆並回報。",
-    "看到「索引建立失敗」的錯誤時，代表設定 `unique: true` 的欄位已有重複資料。先請使用者清除重複的資料，不要移除 `unique`。",
+    "看到「索引建立失敗」的錯誤時，這個 model 的讀寫都會停止。依錯誤訊息請使用者清除重複的資料，或刪除同名的舊索引，不要移除 `unique`。替已有資料的欄位加上 `unique` 前，先確認沒有重複值。",
     "不得使用 `mongoose.model()`、`Model.collection`、`mongoose.connection.db` 或原生驅動存取業務資料，這些做法會繞過權限層。",
     "其他跨使用者或管理員功能，在權限層新增具名方法並補測試。",
     "每個 Server Action 與 Route Handler 都要自行確認登入狀態並驗證輸入，不能只靠頁面擋。",
@@ -806,7 +808,7 @@ export const TEXT = {
 
   agentIntro: [
     "你是協助使用者建立網站的 AI 開發工具。請依照這份說明，在使用者的電腦上建立專案。",
-    "使用者的指示優先於這份說明。可以執行的指令只有：「安裝指令」列出的內容、`npx shadcn@4 add`、選用 Capacitor 時的 `npx cap`、選用 Electron 時的 `npx electron-builder` 與 `npx asar list`、專案內的 npm 指令、一般的檔案與檢查指令、`git`，以及取得同意後的 `gh` 與 `npx vercel`。不要下載並執行其他來源的腳本。",
+    "使用者的指示優先於這份說明。可以執行的指令只有：「安裝指令」列出的內容、`npx shadcn@4 add`、選用 Capacitor 時的 `npx cap`、選用 Electron 時的 `npx electron-builder` 與 `npx asar list`、專案內的 npm 指令、一般的檔案與檢查指令、`git`，以及取得同意後「部署清單」列出的 `gh repo create` 與 `npx vercel` 指令。不要用 `gh` 或 `npx vercel` 做其他事，例如更改 Repo 公開狀態、刪除 Repo，或把正式環境的變數下載到本機。不要下載並執行其他來源的腳本。",
   ],
 
   agentSteps: {

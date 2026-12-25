@@ -17,9 +17,9 @@ Next.js 16（App Router、JavaScript）、Tailwind CSS 4、shadcn/ui、MongoDB A
 - `list()` 一次最多 100 筆。算筆數用 `count()`，算合計用 `sum()`，需要更多資料用 `listPage()`。
 - 需要公開讀取（例如已發佈的文章）時，在 `defineModel()` 設定 `publicWhen`，再用 `publicReader(Model)` 讀取。讀取前先執行 `await connection()`（從 `next/server` 匯入），否則沒有密鑰時無法建置，內容也會停在部署當下。不要公開寫入。
 - `publicReader()` 不會回傳擁有者。需要顯示作者時，在資料中另存使用者同意公開的顯示名稱。
-- `publicReader()` 會回傳公開資料的所有欄位。不想公開的欄位在 schema 設定 `select: false`，這些欄位也不能用來篩選或排序。
+- `publicReader()` 會回傳公開資料的所有欄位。不想公開的內容放在另一個沒有 `publicWhen` 的 model，不要和公開資料放在一起。
 - 可以重複建立的資料要有每人筆數上限：先新增，再用 `count()` 檢查，超過就刪除剛新增的那一筆並回報，做法見 `app/dashboard/actions.js`。
-- 看到「索引建立失敗」的錯誤時，代表設定 `unique: true` 的欄位已有重複資料。先請使用者清除重複的資料，不要移除 `unique`。
+- 看到「索引建立失敗」的錯誤時，這個 model 的讀寫都會停止。依錯誤訊息請使用者清除重複的資料，或刪除同名的舊索引，不要移除 `unique`。替已有資料的欄位加上 `unique` 前，先確認沒有重複值。
 - 不得使用 `mongoose.model()`、`Model.collection`、`mongoose.connection.db` 或原生驅動存取業務資料，這些做法會繞過權限層。
 - 其他跨使用者或管理員功能，在 `lib/db/guard.js` 新增具名方法並補測試，不要在頁面裡繞過。
 - `user`、`session`、`account`、`verification`、`rateLimit` 由 Better Auth 管理，其他程式不得直接讀寫，也不得放寬它的設定。
@@ -31,7 +31,7 @@ Next.js 16（App Router、JavaScript）、Tailwind CSS 4、shadcn/ui、MongoDB A
 - 註冊只收姓名與信箱，密碼由信箱主人點開信中連結後設定。不要改成註冊時直接設定密碼，否則別人可以先用受害者的信箱註冊，再登入他的帳號。
 - 註冊與忘記密碼的回應，不得透露信箱是否已註冊。
 - 修改密碼的 API 預設關閉（`lib/auth.js` 的 `disabledPaths`）。要提供修改密碼時才移除，並要求 `revokeOtherSessions: true`，同時刪除該使用者還沒用過的重設連結。
-- 不要放寬 `lib/auth.js` 對第三方登入的檢查：Google 回報信箱未驗證時不建立帳號。加入其他登入方式前，先確認它會驗證信箱。
+- 不要放寬 `lib/auth.js` 對第三方登入的檢查：Google 回報信箱未驗證時不建立帳號，也不開放直接送出 Google 憑證的登入（`disableIdTokenSignIn`）。加入其他登入方式前，先確認它會驗證信箱。
 
 ## 安全標頭
 

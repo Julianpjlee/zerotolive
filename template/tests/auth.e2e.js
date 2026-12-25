@@ -185,6 +185,9 @@ describe("登入流程", () => {
     assert.equal((await post("/reset-password", { newPassword: "owner-pass-1", token })).status, 200);
     assert.match(await googleSignIn(name, "unverified"), /\/sign-in\?error=/);
     assert.equal((await signIn(email, "owner-pass-1")).status, 200);
+    // 直接送出 Google 憑證的登入入口已關閉，不能繞過上面的檢查。
+    const direct = await post("/sign-in/social", { provider: "google", idToken: { token: "x.y.z" } });
+    assert.ok(direct.status >= 400 && cookies(direct) === "", `id token 登入應該被拒絕：${direct.status}`);
     // 信箱已驗證的 Google 帳號可以正常登入同一個帳號。
     assert.match(await googleSignIn(name, "verified"), /\/dashboard$/);
   });

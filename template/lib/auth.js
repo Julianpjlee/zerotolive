@@ -76,9 +76,10 @@ const limitProfile = async (user) => ({
   },
 });
 
-// Google 回傳「信箱未驗證」時不建立帳號。否則別人可以先用你的信箱建立帳號，等你啟用後再用同一個 Google 帳號登入。
+// 只有信箱註冊可以建立未驗證的帳號。Google 等登入方式回報「信箱未驗證」時一律不建立，
+// 否則別人可以先用你的信箱建立帳號，等你啟用後再用同一個 Google 帳號登入。
 const createProfile = async (user, ctx) =>
-  ctx?.path?.startsWith("/callback/") && !user.emailVerified ? false : limitProfile(user);
+  !user.emailVerified && ctx?.path !== "/sign-up/email" ? false : limitProfile(user);
 
 /**
  * 註冊流程：只收姓名與信箱，密碼由信箱主人點開信中連結後自己設定。
@@ -263,7 +264,8 @@ async function createAuth() {
     },
     socialProviders:
       GOOGLE_CLIENT_ID && GOOGLE_CLIENT_SECRET
-        ? { google: { clientId: GOOGLE_CLIENT_ID, clientSecret: GOOGLE_CLIENT_SECRET } }
+        ? // 範本只用轉址方式登入，所以關閉直接送出 Google 憑證（id token）的登入入口。
+          { google: { clientId: GOOGLE_CLIENT_ID, clientSecret: GOOGLE_CLIENT_SECRET, disableIdTokenSignIn: true } }
         : {},
     databaseHooks: { user: { create: { before: createProfile }, update: { before: limitProfile } } },
     hooks: { before: beforeAuth, after: afterAuth },

@@ -263,7 +263,9 @@ export function deployMd(selection) {
       "第一次部署到 Vercel",
       `官方入口：https://vercel.com/new\n\n${steps([
         "用 `git commit` 提交後，把專案推到自己的 GitHub 私人 Repo。由 AI 執行時，取得同意後使用 `gh repo create 專案名稱 --private --source=. --push`。",
-        "在 Vercel 匯入這個 Repo。由 AI 執行時，取得同意後使用 `npx vercel` 建立專案並部署，再用 `npx vercel git connect` 連結 GitHub，之後推送才會自動部署。",
+        hasEnv
+          ? "在 Vercel 匯入這個 Repo，先不要按 Deploy。由 AI 執行時，取得同意後使用 `npx vercel link` 建立專案（不會部署），再用 `npx vercel git connect` 連結 GitHub。"
+          : "在 Vercel 匯入這個 Repo。由 AI 執行時，取得同意後使用 `npx vercel link` 建立專案，再用 `npx vercel git connect` 連結 GitHub。",
         hasEnv &&
           "在 Environment Variables 填入目前拿得到的變數。密鑰類型選 **Secret**，`NEXT_PUBLIC_` 開頭的選 **Config**。密鑰由使用者自己填，不要貼進 AI 對話。",
         hasEnv &&
@@ -271,7 +273,7 @@ export function deployMd(selection) {
         hasAuth(selection) && `登入密鑰請重新產生一組，不要沿用本機的：\`${RANDOM_SECRET}\``,
         selection.has("better-auth") && "`BETTER_AUTH_URL` 請留空，系統會自動使用正式網址。",
         selection.has("nextauth") && "不要新增 `NEXTAUTH_URL`，系統會自動使用正式網址；填入空白值會讓建置失敗或登入頁出錯。",
-        "按下 Deploy。第一次部署就是正式環境，之後推送其他分支才會產生預覽版。",
+        "按下 Deploy；由 AI 執行時，取得同意後使用 `npx vercel --prod`。第一次部署就是正式環境。之後推送到主要分支會自動部署，推送其他分支，或執行沒有 `--prod` 的 `npx vercel`，只會產生預覽版。",
         "正式網址以 Vercel 專案 Settings 的 Domains 顯示的為準（`npx vercel inspect 部署網址` 的 Aliases 也看得到）。專案名稱已被別人使用時，網址會多一段字尾，不要自己猜。",
       ])}`,
     ],
@@ -280,7 +282,7 @@ export function deployMd(selection) {
       "補上變數並重新部署",
       steps([
         "把上面取得的變數加到 Vercel 的 Environment Variables。",
-        "在 Deployments 對最新一次部署選 Redeploy，新的變數才會生效。",
+        "在 Deployments 對最新一次部署選 Redeploy，新的變數才會生效。由 AI 執行時使用 `npx vercel --prod`。",
       ]),
     ],
     [

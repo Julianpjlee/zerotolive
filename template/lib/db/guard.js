@@ -20,6 +20,7 @@ const scopeStorage = (globalThis.__guardScope ??= new AsyncLocalStorage());
 const PUBLIC_WHEN = Symbol.for("guard.publicWhen");
 const VERIFIED_KEY = Symbol.for("guard.verifiedKey");
 const GUARDED = Symbol.for("guard.guarded");
+const INDEX_RETRY = Symbol.for("guard.indexRetry");
 
 const FILTER_HOOKS = [
   "find",
@@ -164,8 +165,13 @@ function assertGuarded(Model) {
 const hasField = (Model, field) => Object.hasOwn(Model.schema.paths, field);
 
 // 公開讀取時，不回傳的欄位（ownerId 與 select: false）也不能拿來篩選或排序，否則可以一次一次猜出內容。
-const isHidden = (Model, field, projection) =>
-  Boolean(projection) && (projection[field] === 0 || Model.schema.path(field).options.select === false);
+function isHidden(Model, field, projection) {
+  if (!projection) return false;
+  const path = Model.schema.path(field);
+  // 陣列欄位的 select: false 也可能寫在元素上，例如 [{ type: String, select: false }]。
+  const element = path.embeddedSchemaType ?? path.caster;
+  return projection[field] === 0 || path.options.select === false || element?.options?.select === false;
+}
 
 // 查詢條件只能使用 model 裡有的欄位，打錯字時會拋錯，不會變成沒有條件。
 function filterFields(Model, filter, projection) {
@@ -177,14 +183,30 @@ function filterFields(Model, filter, projection) {
   return fields;
 }
 
+const INDEX_RETRY_MS = 30_000;
+const INDEX_HINTS = {
+  11000: "unique 欄位已有重複的資料，請先清除重複的資料",
+  85: "資料庫裡有同名但設定不同的舊索引，請到 Atlas 的 Indexes 刪除舊索引",
+  86: "資料庫裡有同名但設定不同的舊索引，請到 Atlas 的 Indexes 刪除舊索引",
+};
+
 // 連線並等索引建好。全新的資料庫若沒等，同時寫入的重複資料會讓 unique 索引建不起來，之後也不會再擋重複。
+// 索引建不起來時，這個 model 的讀寫都會拋錯，直到問題排除；每 30 秒才重試一次，避免每個請求都重建索引。
 async function ready(Model) {
   await connectDb();
   try {
     await Model.init();
   } catch (cause) {
-    Model.$init = undefined; // 清掉失敗的結果，修好資料後下次會重試。
-    const error = new GuardError(`${Model.modelName} 的索引建立失敗。多半是 unique 欄位已有重複資料，請先清除重複的資料`);
+    if (!Model[INDEX_RETRY]) {
+      Model[INDEX_RETRY] = setTimeout(() => {
+        Model[INDEX_RETRY] = undefined;
+        Model.$init = undefined;
+      }, INDEX_RETRY_MS);
+      Model[INDEX_RETRY].unref?.();
+    }
+    const hint = INDEX_HINTS[cause?.code];
+    if (!hint) throw cause; // 連線逾時、權限不足等其他錯誤，維持原本的訊息。
+    const error = new GuardError(`${Model.modelName} 的索引建立失敗：${hint}`);
     error.cause = cause;
     throw error;
   }
