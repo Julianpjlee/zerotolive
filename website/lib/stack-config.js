@@ -218,7 +218,7 @@ export const TOOLS = [
     name: "Resend",
     badge: FREE_TIER,
     purpose: "寄送驗證信、通知信",
-    quota: "每月 3,000 封，每天最多 100 封",
+    quota: "每月 3,000 封，每天最多 100 封；要寄給其他人必須先驗證自己的網域",
     url: "https://resend.com/docs",
     packages: ["resend@6"],
     env: [
@@ -230,10 +230,10 @@ export const TOOLS = [
       title: "設定 Resend 寄信",
       link: "https://resend.com/signup",
       steps: [
-        "需要一個自己的網域。沒有網域時只能寄給自己的 Resend 帳號信箱。",
-        "在 Domains 新增你的網域，依畫面設定 DNS 紀錄並等待驗證完成。",
+        "開放他人註冊前，必須先在 Resend 驗證自己的網域。沒有驗證網域時（`EMAIL_FROM` 用 `onboarding@resend.dev`），Resend 只會寄到你註冊 Resend 帳號的那個信箱，其他信箱註冊會看到「信件寄送失敗，請稍後再試」。",
+        "只想先自己測試：`EMAIL_FROM` 填 `onboarding@resend.dev`，並用 Resend 帳號的信箱註冊。要向使用者說明這只是測試狀態，其他人還不能註冊。",
+        "正式開放：在 Domains 新增你的網域，依畫面設定 DNS 紀錄並等待驗證完成，`EMAIL_FROM` 改填該網域的寄件人。",
         "建立只有寄信權限的 API Key，填到 `RESEND_API_KEY`。",
-        "`EMAIL_FROM` 填入已驗證網域的寄件人。",
       ],
     },
   },
