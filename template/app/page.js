@@ -1,14 +1,15 @@
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { isGoogleEnabled } from "@/lib/auth";
+import { hasAuthSecret } from "@/lib/auth-secret";
 import { isEmailEnabled } from "@/lib/email";
 
 // 依目前的設定決定要不要顯示註冊按鈕，所以每次開啟都重新判斷。
 export const dynamic = "force-dynamic";
 
 export default function HomePage() {
-  // 剛部署、還不能寄信時先不開放註冊，並帶站長去完成最後一步（/setup）。
-  const open = isEmailEnabled() || isGoogleEnabled();
+  // 剛部署、還不能寄信（或還沒有登入密鑰）時先不開放註冊，並帶站長去完成最後一步（/setup）。
+  const open = hasAuthSecret() && (isEmailEnabled() || isGoogleEnabled());
 
   return (
     <main className="mx-auto flex min-h-dvh max-w-2xl flex-col justify-center gap-6 px-6 py-16">

@@ -35,7 +35,7 @@ npm run dev
 網站上線後，首頁會帶你完成最後一步「開啟寄信」（在 Vercel 加入 Resend），會員就能註冊。
 
 - 登入密鑰 `BETTER_AUTH_SECRET` 可以不填：資料庫由 Vercel 建立時，會由資料庫密碼自動推導（見 `lib/auth-secret.js`）。自己到 Atlas 建立資料庫時必須自己設定。連線字串要和密鑰一樣小心保管。更換資料庫密碼後，所有人都要重新登入。
-- 已經有 Vercel 專案時，也可以在專案的 Storage 分頁選 Create Database、MongoDB Atlas，效果相同。想自己到 Atlas 建立資料庫也可以，把連線字串填到 `MONGODB_URI` 就好。
+- 已經有 Vercel 專案時，也可以在專案的 Storage 分頁選 Create Database、MongoDB Atlas，效果相同。想自己到 Atlas 建立資料庫也可以，這時要自己填 `MONGODB_URI` 與 `BETTER_AUTH_SECRET` 兩個值。
 - `BETTER_AUTH_URL` 請留空。若使用 Google 登入，在 Google Cloud 加入回呼網址 `https://你的網域/api/auth/callback/google`。
 
 ### 只有自己能註冊的階段

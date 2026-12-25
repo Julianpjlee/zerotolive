@@ -29,8 +29,8 @@ export default async function DashboardPage({ searchParams }) {
           <h2 className="font-medium">目前只有你能註冊</h2>
           <p className="text-muted-foreground">信只會寄到你自己的信箱，先自己試用沒問題。</p>
           <p className="text-muted-foreground">
-            要讓別人註冊，需要一個自己的網址（例如 mysite.com）：先在 Resend 加入你的網址，再到 Vercel 新增{" "}
-            <code>EMAIL_FROM</code>，填 <code>hello@你的網址</code>，然後重新部署。
+            要讓別人註冊，需要一個自己的網域（例如 mysite.com）：先在 Resend 的 Domains 加入它並完成驗證，再到 Vercel
+            新增 <code>EMAIL_FROM</code>，填 <code>hello@你的網域</code>，然後重新部署。
           </p>
         </section>
       )}

@@ -1053,6 +1053,15 @@ const MIN_DISTINCT = 10;
 
 let cached;
 
+// 登入密鑰是否可用。用來決定要不要帶站長去補設定，不會回傳密鑰。
+export function hasAuthSecret() {
+  try {
+    return Boolean(authSecret());
+  } catch {
+    return false;
+  }
+}
+
 /**
  * 登入密鑰。有設定 BETTER_AUTH_SECRET 時以它為準。
  *
@@ -1104,9 +1113,9 @@ export const authClient = createAuthClient();
   PASSWORD_TOO_SHORT: "密碼至少需要 8 個字元",
   PASSWORD_TOO_LONG: "密碼最多 128 個字元",
   INVALID_TOKEN: "連結已失效，請重新申請",
-  EMAIL_NOT_CONFIGURED: "目前還沒開放註冊",
+  EMAIL_NOT_CONFIGURED: "網站準備中，還不能註冊或重設密碼",
   EMAIL_SEND_FAILED: "信件寄送失敗，請稍後再試",
-  EMAIL_TEST_MODE: "目前還沒開放註冊。如果你是站長，請用你註冊 Resend 的信箱",
+  EMAIL_TEST_MODE: "目前還沒開放註冊。如果你是站長，請用你登入 Vercel（或註冊 Resend）的信箱",
   INVALID_ORIGIN: "目前的網址與網站設定不符，請改用正式網址，或檢查 BETTER_AUTH_URL",
   AUTH_UNAVAILABLE: "登入服務暫時無法連線，請稍後再試",
 };
@@ -1728,7 +1737,8 @@ const isProduction = () => process.env.NODE_ENV === "production";
 export const isEmailEnabled = () => !isProduction() || Boolean(process.env.RESEND_API_KEY);
 
 // 還沒設定自己的寄件人：信只會寄到站長自己的信箱，其他人還不能註冊。
-export const isEmailTestMode = () => Boolean(process.env.RESEND_API_KEY) && !process.env.EMAIL_FROM;
+export const isEmailTestMode = () =>
+  Boolean(process.env.RESEND_API_KEY) && (process.env.EMAIL_FROM || TEST_FROM).includes("@resend.dev");
 
 export async function sendEmail({ to, subject, text }) {
   if (!isEmailEnabled()) throw new Error("缺少環境變數 RESEND_API_KEY");

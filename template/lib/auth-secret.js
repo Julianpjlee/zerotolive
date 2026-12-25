@@ -10,6 +10,15 @@ const MIN_DISTINCT = 10;
 
 let cached;
 
+// 登入密鑰是否可用。用來決定要不要帶站長去補設定，不會回傳密鑰。
+export function hasAuthSecret() {
+  try {
+    return Boolean(authSecret());
+  } catch {
+    return false;
+  }
+}
+
 /**
  * 登入密鑰。有設定 BETTER_AUTH_SECRET 時以它為準。
  *

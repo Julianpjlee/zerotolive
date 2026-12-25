@@ -10,7 +10,8 @@ const isProduction = () => process.env.NODE_ENV === "production";
 export const isEmailEnabled = () => !isProduction() || Boolean(process.env.RESEND_API_KEY);
 
 // 還沒設定自己的寄件人：信只會寄到站長自己的信箱，其他人還不能註冊。
-export const isEmailTestMode = () => Boolean(process.env.RESEND_API_KEY) && !process.env.EMAIL_FROM;
+export const isEmailTestMode = () =>
+  Boolean(process.env.RESEND_API_KEY) && (process.env.EMAIL_FROM || TEST_FROM).includes("@resend.dev");
 
 export async function sendEmail({ to, subject, text }) {
   if (!isEmailEnabled()) throw new Error("缺少環境變數 RESEND_API_KEY");
