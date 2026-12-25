@@ -140,6 +140,18 @@ describe("建置後的網站", () => {
     }
   });
 
+  it("收起來再展開，勾選的內容還在，收起時不顯示「查看結果」", async () => {
+    const { context, page } = await open({ viewport: { width: 390, height: 844 } });
+    const toggle = page.getByRole("button", { name: /自己挑功能/ });
+    await page.getByRole("button", { name: "收費 SaaS" }).click();
+    await toggle.click();
+    assert.equal(await toggle.getAttribute("aria-expanded"), "false");
+    assert.equal(await page.getByRole("link", { name: "查看結果" }).count(), 0);
+    await toggle.click();
+    assert.equal(await page.getByRole("button", { name: "收費 SaaS" }).getAttribute("aria-pressed"), "true");
+    await context.close();
+  });
+
   it("關閉 JavaScript 時有說明，AI 說明檔可以讀取", async () => {
     const { context, page } = await open({ javaScriptEnabled: false });
     await page.locator("noscript p").waitFor();

@@ -7,7 +7,7 @@ const geistMono = Geist_Mono({ variable: "--font-geist-mono", subsets: ["latin"]
 
 export const metadata = {
   title: `${SITE.name}｜${SITE.tagline}`,
-  description: "勾選網站需要的功能，取得免費技術棧的安裝指令、環境變數、部署清單與給 AI 的完整指示。",
+  description: "按一下「一鍵部署」，免費把網站架起來。會員登入、資料庫都先準備好，上線後再跟 AI 說你想做什麼。",
 };
 
 export default function RootLayout({ children }) {

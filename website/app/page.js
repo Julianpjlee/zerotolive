@@ -14,16 +14,16 @@ import { DEPLOY_BUTTON, SITE } from "@/lib/stack-config";
 
 const LINKS = officialLinks();
 
-const PROMISES = ["完全免費", "不用信用卡", "不用寫程式"];
+const PROMISES = ["免費開始", "不用信用卡", "不用寫程式"];
 
 const STEPS = [
-  { title: "按「一鍵部署」", text: "跳到 Vercel，用 GitHub 帳號登入，照畫面按幾次確認。" },
+  { title: "按「一鍵部署」", text: "跳到 Vercel，用 GitHub 帳號登入（沒有可以當場免費註冊），資料庫選免費方案，照畫面按確認。" },
   { title: "網站自動上線", text: "幾分鐘後，你會拿到一個自己的網址，資料庫也一起建好。" },
-  { title: "跟 AI 說你想做什麼", text: "在新網站上寫一句話，交給 AI 把它改成你要的樣子。" },
+  { title: "跟 AI 說你想做什麼", text: "在新網站上寫一句話，複製後貼給 Claude Code 這類 AI 工具，它會幫你改成你要的樣子。" },
 ];
 
 const INCLUDED = [
-  { icon: UserRoundCheckIcon, title: "會員登入", text: "註冊、登入、忘記密碼都做好了。" },
+  { icon: UserRoundCheckIcon, title: "會員登入", text: "註冊、登入、忘記密碼的頁面都做好了，需要時再開啟。" },
   { icon: DatabaseIcon, title: "資料庫", text: "自動建立，每個人只看得到自己的資料。" },
   { icon: MailIcon, title: "寄信", text: "驗證信與通知信，需要時再開啟。" },
   { icon: LayoutDashboardIcon, title: "好看的介面", text: "按鈕、表單、深淺色都準備好了。" },
@@ -36,7 +36,7 @@ function DeployButton({ className = "" }) {
       href={LINKS.deploy}
       target="_blank"
       rel="noopener noreferrer"
-      className={`inline-flex h-14 items-center justify-center gap-2 rounded-xl bg-brand px-8 text-lg font-semibold text-brand-foreground shadow-lg shadow-brand/25 outline-none transition hover:brightness-110 focus-visible:ring-[3px] focus-visible:ring-ring ${className}`}
+      className={`inline-flex h-14 items-center justify-center gap-2 rounded-xl bg-brand px-8 text-lg font-semibold text-brand-foreground shadow-lg shadow-brand/25 outline-none transition hover:brightness-110 focus-visible:ring-[3px] focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background ${className}`}
     >
       <RocketIcon className="size-5" />
       {DEPLOY_BUTTON.label}
@@ -62,7 +62,7 @@ export default function HomePage() {
               <span className="inline-block">你的網站就上線</span>
             </h1>
             <p className="mt-6 max-w-2xl text-lg text-muted-foreground text-balance sm:text-xl">
-              會員登入、資料庫都先幫你裝好。上線後，再跟 AI 說你想做什麼。
+              會員登入、資料庫都先幫你準備好。上線後，再跟 AI 說你想做什麼。
             </p>
             <DeployButton className="mt-10" />
             <ul className="mt-6 flex flex-wrap justify-center gap-x-6 gap-y-2 text-sm text-muted-foreground">
@@ -94,7 +94,7 @@ export default function HomePage() {
 
           <section aria-labelledby="included-title" className="pb-20 sm:pb-28">
             <h2 id="included-title" className="text-center text-2xl font-semibold tracking-tight sm:text-3xl">
-              一上線就有這些
+              已經幫你準備好
             </h2>
             <ul className="mt-10 grid gap-x-8 gap-y-8 sm:grid-cols-2 lg:grid-cols-4">
               {INCLUDED.map(({ icon: Icon, title, text }) => (
@@ -109,7 +109,7 @@ export default function HomePage() {
 
           <section className="flex flex-col items-center rounded-3xl border bg-card/50 px-6 py-14 text-center">
             <h2 className="text-2xl font-semibold tracking-tight text-balance sm:text-3xl">現在就把網站架起來</h2>
-            <p className="mt-3 text-muted-foreground">{DEPLOY_BUTTON.hint}</p>
+            <p className="mt-3 text-muted-foreground text-balance">{DEPLOY_BUTTON.hint}</p>
             <DeployButton className="mt-8" />
           </section>
 
