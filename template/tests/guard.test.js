@@ -185,7 +185,12 @@ describe("訪客新增與站長信箱（不需要資料庫）", () => {
       [{ a: { type: String, maxlength: 999999 } }, { fields: ["a"] }],
       [{ a: [String] }, { fields: ["a"] }],
       [{ a: { type: mongoose.Schema.Types.Mixed } }, { fields: ["a"] }],
-      [{ a: text, senderKey: text }, { fields: ["a"] }],
+      [{ a: text }, { fields: ["__proto__"] }],
+      [{ a: text }, { fields: ["toString"] }],
+      [{ a: { type: String, maxlength: 2001 } }, { fields: ["a"] }],
+      // 欄位長度乘上 total 超過 50MB。
+      [{ a: { type: String, maxlength: 2000 }, b: { type: String, maxlength: 2000 } }, { fields: ["a", "b"] }],
+      [{ a: { type: String, maxlength: 500 } }, { fields: ["a"], total: 100_000 }],
       [{ a: text }, { fields: ["a"], total: 0 }],
       [{ a: text }, { fields: ["a"], perHour: 1.5 }],
       [{ a: text }, { fields: ["a"], typo: 1 }],
@@ -193,6 +198,10 @@ describe("訪客新增與站長信箱（不需要資料庫）", () => {
     for (const [definition, publicWrite] of bad) {
       assert.throws(() => defineModel("GuardTestBadWrite", definition, { publicWrite }), GuardError);
     }
+    assert.throws(
+      () => defineModel("GuardTestPrepaid", { code: { type: String, unique: true, maxlength: 20 } }, { publicWrite: { fields: ["code"] }, verifiedKey: "code" }),
+      GuardError,
+    );
     assert.throws(
       () => defineModel("GuardTestSelfPublish", { a: text, shown: Boolean }, { publicWrite: { fields: ["a", "shown"] }, publicWhen: { shown: true } }),
       GuardError,
@@ -212,8 +221,10 @@ describe("訪客新增與站長信箱（不需要資料庫）", () => {
       { name: "a", slot: "s", status: "confirmed" },
       { name: "a", slot: "s", shown: true },
       { name: "a", slot: "s", ownerId: "alice" },
-      { name: "a", slot: "s", senderKey: "x" },
-      { name: "a", slot: "s", hourBucket: 1 },
+      { name: "a", slot: "s", _id: "x" },
+      { name: "a", slot: "s", createdAt: new Date() },
+      JSON.parse('{"name":"a","slot":"s","__proto__":null}'),
+      { name: "a", slot: "s", constructor: "x" },
       { name: { $ne: null }, slot: "s" },
       { name: ["a"], slot: "s" },
       { $set: { name: "a" } },
@@ -237,6 +248,12 @@ describe("訪客新增與站長信箱（不需要資料庫）", () => {
     assert.equal(isOwner({ user: { ...owner.user, email: "other@example.com" } }), false);
     assert.equal(isOwner({ user: { ...owner.user, email: "" } }), false);
     assert.equal(isOwner({ user: { ...owner.user, email: { $ne: null } } }), false);
+    // Kelvin 符號轉成小寫會變成 k，不能冒充。
+    process.env.OWNER_EMAILS = "kate@example.com";
+    assert.equal(isOwner({ user: { ...owner.user, email: "\u212Aate@example.com" } }), false);
+    assert.equal(isOwner({ user: { ...owner.user, email: "kate@example.com " } }), false);
+    assert.equal(isOwner({ user: { ...owner.user, email: "KATE@example.com" } }), true);
+    process.env.OWNER_EMAILS = " boss@example.com , second@example.com,";
     assert.equal(isOwner(null), false);
     assert.throws(() => ownerInbox(Booking, alice), GuardError);
     assert.throws(() => ownerInbox(Booking, { user: { ...owner.user, emailVerified: false } }), GuardError);
@@ -394,61 +411,114 @@ describe("資料隔離（需要 TEST_MONGODB_URI）", { skip: !databaseUri }, ()
   it("訪客可以新增，但只有站長讀得到，而且有數量上限", async () => {
     process.env.OWNER_EMAILS = "boss@example.com";
     const inbox = ownerInbox(Booking, owner);
-    for (const item of await inbox.list()) await inbox.remove(item._id);
+    const counters = mongoose.connection.collection("guard_counters");
+    const reset = async () => {
+      for (const item of await inbox.list()) await inbox.remove(item._id);
+      await counters.deleteMany({ _id: /^GuardTestBooking\|/ });
+    };
+    const from = (sender) => publicWriter(Booking, { sender });
+    await guard(Booking, alice).count(); // 先連線
+    await reset();
 
-    const visitor = publicWriter(Booking, { sender: "1.1.1.1" });
-    assert.deepEqual(await visitor.create({ name: "小明", slot: "10:00", people: 2 }), { ok: true });
-    assert.deepEqual(await visitor.create({ name: "小華", slot: "10:00" }), { ok: false, reason: "duplicate" });
+    // 內容不合規則：不占名額。
+    const visitor = from("1.1.1.1");
     assert.deepEqual(await visitor.create({ name: "x".repeat(41), slot: "11:00" }), { ok: false, reason: "invalid" });
     assert.deepEqual(await visitor.create({ slot: "11:00" }), { ok: false, reason: "invalid" });
     assert.deepEqual(await visitor.create({ name: "小華", slot: "11:00", people: 99 }), { ok: false, reason: "invalid" });
-    assert.deepEqual(await visitor.create({ name: "小華", slot: "11:00" }), { ok: true });
     // 同一來源每小時 2 筆。
+    assert.deepEqual(await visitor.create({ name: "小明", slot: "10:00", people: 2 }), { ok: true });
+    assert.deepEqual(await visitor.create({ name: "小華", slot: "11:00" }), { ok: true });
     assert.deepEqual(await visitor.create({ name: "小華", slot: "12:00" }), { ok: false, reason: "sender" });
+    // 名額用完後，不能再用「重複」來試探哪些時段已被預約。
+    assert.deepEqual(await visitor.create({ name: "小華", slot: "10:00" }), { ok: false, reason: "sender" });
+    // 重複的時段會回報，而且用掉一個名額。
+    assert.deepEqual(await from("5.5.5.5").create({ name: "小美", slot: "10:00" }), { ok: false, reason: "duplicate" });
+    // 同一段 IPv6（/64）算同一個來源。
+    await reset();
+    assert.deepEqual(await from("2001:db8:1:2::1").create({ name: "a", slot: "v6-1" }), { ok: true });
+    assert.deepEqual(await from("2001:0db8:0001:0002:aaaa:bbbb:cccc:dddd").create({ name: "a", slot: "v6-2" }), { ok: true });
+    assert.deepEqual(await from("2001:db8:1:2:9::9").create({ name: "a", slot: "v6-3" }), { ok: false, reason: "sender" });
+    assert.deepEqual(await from("2001:db8:1:3::1").create({ name: "a", slot: "v6-4" }), { ok: true });
 
-    // 其他會員與公開讀取都看不到；站長看得到，但看不到內部欄位。
+    await reset();
+    await visitor.create({ name: "小明", slot: "10:00", people: 2 });
+    await visitor.create({ name: "小華", slot: "11:00" });
+
+    // 其他會員與公開讀取都看不到；站長看得到，但看不到擁有者欄位。
     assert.equal(await guard(Booking, alice).count(), 0);
     assert.equal(await publicReader(Booking).count(), 0);
     const items = await inbox.list({ sort: { slot: 1 } });
     assert.deepEqual(items.map((item) => [item.name, item.slot, item.status]), [["小明", "10:00", "new"], ["小華", "11:00", "new"]]);
-    for (const hidden of ["ownerId", "senderKey", "hourBucket"]) {
-      assert.ok(!(hidden in items[0]));
-      await assert.rejects(inbox.list({ filter: { [hidden]: "x" } }), GuardError);
-    }
-    await assert.rejects(inbox.update(items[0]._id, { senderKey: "x" }), GuardError);
+    assert.deepEqual(Object.keys(items[0]).sort(), ["__v", "_id", "createdAt", "name", "people", "shown", "slot", "status", "updatedAt"]);
+    await assert.rejects(inbox.list({ filter: { ownerId: "x" } }), GuardError);
     await assert.rejects(inbox.update(items[0]._id, { ownerId: "alice" }), GuardError);
 
-    // 站長確認並公開後，公開讀取才看得到，而且沒有內部欄位。
+    // 站長確認並公開後，公開讀取才看得到。
     const updated = await inbox.update(items[0]._id, { status: "confirmed", shown: true });
     assert.equal(updated.status, "confirmed");
-    assert.ok(!("senderKey" in updated) && !("ownerId" in updated));
+    assert.ok(!("ownerId" in updated));
     const shown = await publicReader(Booking).list();
     assert.equal(shown.length, 1);
-    assert.ok(!("senderKey" in shown[0]) && !("hourBucket" in shown[0]) && !("ownerId" in shown[0]));
-    await assert.rejects(publicReader(Booking).list({ filter: { senderKey: "x" } }), GuardError);
+    assert.ok(!("ownerId" in shown[0]));
 
-    // 會員拿訪客資料的 id 也讀不到、改不到、刪不掉。
+    // 會員拿訪客資料的 id 也讀不到、改不到、刪不掉；站長也動不到會員的資料。
     const id = String(items[0]._id);
     assert.equal(await guard(Booking, alice).get(id), null);
     assert.equal(await guard(Booking, alice).update(id, { name: "改掉" }), null);
     assert.equal(await guard(Booking, alice).remove(id), false);
+    const mine = await guard(Booking, alice).create({ name: "會員的", slot: "member" });
+    assert.equal(await inbox.get(mine._id), null);
+    assert.equal(await inbox.update(mine._id, { name: "改掉" }), null);
+    assert.equal(await inbox.remove(mine._id), false);
+    await guard(Booking, alice).remove(mine._id);
 
-    // 全站每小時 4 筆：換來源也一樣；被擋下的那一筆不會留在資料庫。
-    assert.deepEqual(await publicWriter(Booking, { sender: "2.2.2.2" }).create({ name: "a", slot: "13:00" }), { ok: true });
-    assert.deepEqual(await publicWriter(Booking, { sender: "3.3.3.3" }).create({ name: "b", slot: "14:00" }), { ok: true });
-    assert.deepEqual(await publicWriter(Booking, { sender: "4.4.4.4" }).create({ name: "c", slot: "15:00" }), { ok: false, reason: "busy" });
+    // 全站每小時 4 筆：換來源也一樣，被擋下的不會寫入。
+    assert.deepEqual(await from("2.2.2.2").create({ name: "a", slot: "13:00" }), { ok: true });
+    assert.deepEqual(await from("3.3.3.3").create({ name: "b", slot: "14:00" }), { ok: true });
+    assert.deepEqual(await from("4.4.4.4").create({ name: "c", slot: "15:00" }), { ok: false, reason: "busy" });
     assert.equal(await inbox.count(), 4);
+    // 全站已滿時，不再替新的來源建立計數器。
+    assert.equal(await counters.countDocuments({ _id: /^GuardTestBooking\|.*\|from\|/ }), 3);
 
-    // 同時送出很多筆，留下的也不會超過上限。
-    await inbox.remove(items[1]._id);
-    const results = await Promise.all(
-      Array.from({ length: 8 }, (_, index) => publicWriter(Booking, { sender: `9.9.9.${index}` }).create({ name: "搶", slot: `race-${index}` })),
+    // 同時送出很多筆：剛好放行到上限，不多也不少。
+    await reset();
+    const race = await Promise.all(
+      Array.from({ length: 12 }, (_, index) => from(`9.9.9.${index}`).create({ name: "搶", slot: `race-${index}` })),
     );
-    assert.ok(results.filter((result) => result.ok).length <= 1);
-    assert.ok((await inbox.count()) <= 4);
+    assert.equal(race.filter((result) => result.ok).length, 4);
+    assert.equal(await inbox.count(), 4);
+    // 已經被擋的來源一直送，不會擠掉別人的名額，也不會寫入。
+    await reset();
+    await from("6.6.6.6").create({ name: "a", slot: "f-1" });
+    await from("6.6.6.6").create({ name: "a", slot: "f-2" });
+    const flood = Promise.all(Array.from({ length: 30 }, (_, index) => from("6.6.6.6").create({ name: "灌", slot: `flood-${index}` })));
+    assert.deepEqual(await from("7.7.7.7").create({ name: "正常人", slot: "f-3" }), { ok: true });
+    assert.ok((await flood).every((result) => result.reason === "sender"));
+    assert.equal(await inbox.count(), 3);
 
-    assert.equal(await inbox.remove(id), true);
-    for (const item of await inbox.list()) await inbox.remove(item._id);
+    // 總筆數 5 筆：滿了就不能再新增，站長刪除後才恢復。
+    await counters.deleteMany({ _id: /^GuardTestBooking\|/ });
+    assert.deepEqual(await from("8.8.8.1").create({ name: "a", slot: "t-1" }), { ok: true });
+    assert.deepEqual(await from("8.8.8.2").create({ name: "a", slot: "t-2" }), { ok: true });
+    assert.deepEqual(await from("8.8.8.3").create({ name: "a", slot: "t-3" }), { ok: false, reason: "full" });
+    assert.equal(await inbox.count(), 5);
+
+    // 新增後的檢查出錯時，剛新增的那一筆會被刪掉。
+    await reset();
+    const realCount = Booking.countDocuments;
+    let calls = 0;
+    Booking.countDocuments = function (...args) {
+      if (++calls === 2) throw new Error("模擬資料庫出錯");
+      return realCount.apply(this, args);
+    };
+    try {
+      await assert.rejects(from("8.8.8.4").create({ name: "a", slot: "err" }), /模擬資料庫出錯/);
+    } finally {
+      Booking.countDocuments = realCount;
+    }
+    assert.equal(await inbox.count(), 0);
+
+    await reset();
     delete process.env.OWNER_EMAILS;
   });
 

@@ -29,15 +29,22 @@ Next.js 16（App Router、JavaScript）、Tailwind CSS 4、shadcn/ui、MongoDB A
 
 ## 訪客送出資料（預約、留言、聯絡表單）
 
-- 在 `defineModel()` 的第三個參數設定 `publicWrite: { fields: [...] }`，列出訪客可以填的欄位。文字欄位一定要有 `maxlength`。訪客不能填的欄位（例如處理狀態）不要列進去。
-- Server Action 不需要 `requireSession()`，但仍要驗證輸入，然後呼叫 `publicWriter(Model, { sender: await senderAddress() }).create(data)`（`senderAddress` 來自 `lib/sender.js`）。它只能新增，不能讀、改、刪。
+- 在 `defineModel()` 的第三個參數設定 `publicWrite: { fields: [...] }`，列出訪客可以填的欄位。文字欄位一定要有 `maxlength`（最多 2000），數字欄位要有 `min`、`max`。訪客不能填的欄位（例如處理狀態）不要列進去。設了 `publicWrite` 的 model 只給訪客送出用，不要再用 `guard()` 讓會員寫入。
+- 只能用 Server Action 送出，不要用 Route Handler。Server Action 不需要 `requireSession()`，但仍要驗證輸入（日期、時段要檢查範圍），然後呼叫 `publicWriter(Model, { sender: await senderAddress() }).create(data)`（`senderAddress` 來自 `lib/sender.js`）。它只能新增，不能讀、改、刪。
+- `create()` 只傳 `fields` 列出的欄位，值只能是文字、數字、布林或日期；多的欄位或物件會拋錯，所以不要把整份表單直接傳進去。
 - `create()` 回傳 `{ ok: true }` 或 `{ ok: false, reason }`。`reason` 有 `invalid`（內容不合規則）、`duplicate`（`unique` 欄位重複，例如時段已被預約）、`sender`（同一來源送太多次）、`busy`（全站這個小時太多筆）、`full`（總筆數已滿）。每一種都要給訪客看得懂的訊息。
-- 預設上限：同一來源每小時 5 筆、全站每小時 100 筆、總共 5000 筆。可在 `publicWrite` 用 `perSenderPerHour`、`perHour`、`total` 調整，不要調到失去保護作用。
-- 只有站長讀得到這些資料：頁面先 `requireSession()`，用 `isOwner(session)` 判斷，不是站長就 `notFound()`；再用 `ownerInbox(Model, session)` 的 `list()`、`listPage()`、`get()`、`count()`、`update()`、`remove()`。
-- 站長是信箱列在環境變數 `OWNER_EMAILS` 的會員。請使用者到 Vercel 專案的 Settings、Environment Variables 新增 `OWNER_EMAILS`（填他註冊用的信箱），再重新部署。沒有設定時沒有人讀得到，資料仍會保存。站長要先能註冊，所以這時才請使用者做 `/setup`。
+- 預設上限：同一來源每小時 5 筆、全站每小時 100 筆、總共 5000 筆。可在 `publicWrite` 用 `perSenderPerHour`、`perHour`、`total` 調整。名額有限的資料（例如預約時段）要調得更緊，不要調鬆到失去保護。重複的值也會用掉一個名額。
+- 訪客可填的 `unique` 欄位只能是本來就可以公開的值（例如時段）。不要把信箱或電話設成 `unique`，否則別人可以試出誰已經填過。
+- `unique` 的時段在資料刪除後才會釋出。要做「取消」時直接刪除那一筆，不要只改狀態。
+- 沒有登入就無法事先知道哪些時段已被預約，重複時回報「已被預約」即可。
+- 只有站長讀得到這些資料：頁面先 `requireSession()`，再用 `isOwner(session)` 判斷，通過後用 `ownerInbox(Model, session)`。它的 `list({ filter, sort, limit })`、`listPage({ filter, sort, limit, page })`、`get(id)`、`count(filter)` 與 `guard()` 相同，`filter` 只能比對相等的值；另有 `update(id, data)` 與 `remove(id)`，一次處理一筆。要照時間排序，就把時間存成可以排序的文字（例如 `2026-01-08 10:00`）。
+- 已登入但不是站長時，不要顯示任何資料，只顯示一句「這一頁只有站長能看。站長請確認已設定 OWNER_EMAILS 並重新部署」。修改資料的 Server Action 也要各自檢查 `isOwner(session)`。
+- 站長是信箱列在環境變數 `OWNER_EMAILS` 的會員。請使用者照這個順序做，只需要重新部署一次：先到 Vercel 專案的 Settings、Environment Variables 新增 `OWNER_EMAILS`，值填他登入 Vercel 的信箱（也就是之後註冊用的信箱，要完全相同）；再打開網站的 `/setup` 照步驟做；最後用同一個信箱註冊。沒有設定 `OWNER_EMAILS` 時沒有人讀得到，資料仍會保存。
+- 只有站長需要登入時，首頁的登入連結標示為「店家專用」之類的文字，不要放註冊連結給訪客。
 - 訪客送出的內容不會公開。要顯示給其他訪客（例如留言板）時，加一個訪客不能填的欄位當作 `publicWhen` 的條件，由站長審核後才公開；同一個 model 的所有欄位都會一起公開，不想公開的（電話、信箱）放到另一個 model。
-- 沒有登入就無法知道哪些時段已被預約。讓時段欄位 `unique`，重複時回報「已被預約」；要事先顯示已滿的時段，就由站長確認後公開。
-- 訪客填的內容一律當成純文字顯示，不要放進 `dangerouslySetInnerHTML`、連結網址或寄信的標題。
+- 訪客填的內容一律當成純文字顯示，不要放進 `dangerouslySetInnerHTML` 或連結網址。匯出成試算表時，開頭是 `=`、`+`、`-`、`@` 的內容前面要加一個單引號。
+- 不要寄信到訪客填的信箱，否則別人可以用這個網站寄信騷擾第三者。要通知站長有新資料時，一小時最多寄一封摘要，訪客的內容只放在純文字內文，不放在標題。
+- 已知限制：有人換很多來源時，可以把全站每小時的名額用完，其他訪客要等下一個小時。使用者在意時，先說明這一點，再討論要不要加驗證碼（屬於新增第三方服務，要先取得同意）。
 
 ## 登入
 
