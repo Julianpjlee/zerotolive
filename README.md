@@ -13,6 +13,7 @@
 - 請進入各自的資料夾安裝與執行；根目錄不安裝任何套件。
 - 網站需要顯示範本的登入、權限層等程式碼，因此保留一份自動產生的副本。修改這些檔案後，執行 `node scripts/sync-guard.mjs`。
 - `node scripts/check-boundaries.mjs` 會檢查以上規則，每次推送到 GitHub 也會自動執行。
+- 修改付款程式碼（`website/lib/payment-source.js`）後，執行 `node scripts/test-payment.mjs`。它會把程式碼放進範本副本再測試；設定 `TEST_MONGODB_URI` 才會測試訂單。
 
 ## 部署網站
 

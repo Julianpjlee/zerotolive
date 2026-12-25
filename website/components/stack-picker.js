@@ -10,6 +10,8 @@ import { PRESETS, TOOLS } from "@/lib/stack-config";
 import { cn } from "@/lib/utils";
 
 const NONE = "none";
+// 可以整組不選的類別。
+const NONE_LABELS = { auth: "不需要登入", payment: "不需要收款" };
 
 function groupByCategory(tools) {
   const groups = new Map();
@@ -74,7 +76,6 @@ function CheckboxTool({ tool, selection, onChange }) {
 function RadioTools({ category, tools, selection, onChange }) {
   const baseId = useId();
   const group = tools[0].group;
-  const optional = group === "auth";
   const value = tools.find((tool) => selection.has(tool.id))?.id ?? NONE;
 
   return (
@@ -82,7 +83,7 @@ function RadioTools({ category, tools, selection, onChange }) {
       aria-label={category}
       value={value}
       onValueChange={(next) =>
-        next === NONE ? onChange(clearGroup(selection, group)) : onChange(toggle(selection, next), next)
+        next === NONE ? onChange(clearGroup(selection, group), tools[0].id) : onChange(toggle(selection, next), next)
       }
       className="gap-0"
     >
@@ -94,11 +95,11 @@ function RadioTools({ category, tools, selection, onChange }) {
           control={<RadioGroupItem id={`${baseId}-${tool.id}`} value={tool.id} />}
         />
       ))}
-      {optional && (
+      {NONE_LABELS[group] && (
         <div className="flex items-center gap-3 py-3">
           <RadioGroupItem id={`${baseId}-${NONE}`} value={NONE} />
           <label htmlFor={`${baseId}-${NONE}`} className="flex-1 cursor-pointer font-medium">
-            不需要登入
+            {NONE_LABELS[group]}
           </label>
         </div>
       )}

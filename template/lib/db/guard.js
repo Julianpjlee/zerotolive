@@ -8,6 +8,7 @@ import { connectDb } from "./connect.js";
  * 1. defineModel() 建立的 model 一律帶 ownerId，且「直接呼叫」會被擋下並拋錯。
  * 2. guard(Model, session) 會自動把每次讀寫限制在登入者自己的資料。
  * 3. publicReader(Model) 只能讀取符合公開條件的資料，條件寫在 defineModel() 的 publicWhen。
+ * 4. updateVerified(Model) 給驗證過簽章的第三方通知更新單筆資料，要先在 defineModel() 設定 verifiedKey。
  *
  * 執行中的操作會記住自己的範圍；查詢條件沒有包含這個範圍時，一樣會被擋下。
  *
@@ -17,6 +18,7 @@ import { connectDb } from "./connect.js";
 // 放在 globalThis：開發模式重新載入這個檔案時，新舊 model 才會共用同一份狀態。
 const scopeStorage = (globalThis.__guardScope ??= new AsyncLocalStorage());
 const PUBLIC_WHEN = Symbol.for("guard.publicWhen");
+const VERIFIED_KEY = Symbol.for("guard.verifiedKey");
 const GUARDED = Symbol.for("guard.guarded");
 
 const FILTER_HOOKS = [
@@ -95,8 +97,10 @@ function lock(target, names, check) {
 
 /**
  * publicWhen：選填，例如 { published: true }。設定後才能用 publicReader() 公開讀取符合條件的資料。
+ * verifiedKey：選填，例如 "orderNo"。值不重複的欄位，設定後才能用 updateVerified() 更新。
  */
-export function defineModel(name, definition, { publicWhen } = {}) {
+export function defineModel(name, definition, { publicWhen, verifiedKey } = {}) {
+  if (verifiedKey && !definition[verifiedKey]?.unique) throw new GuardError(`${verifiedKey} 必須設定 unique: true`);
   if (mongoose.models[name] && process.env.NODE_ENV === "production") return mongoose.models[name];
 
   const schema = new mongoose.Schema(
@@ -122,6 +126,7 @@ export function defineModel(name, definition, { publicWhen } = {}) {
   const Model = mongoose.model(name, schema, undefined, { overwriteModels: true });
   Model[GUARDED] = true;
   Model[PUBLIC_WHEN] = publicWhen;
+  Model[VERIFIED_KEY] = verifiedKey;
   lock(Model, BLOCKED_STATICS, () => {
     throw directAccess();
   });
@@ -287,4 +292,25 @@ export function publicReader(Model) {
     throw new GuardError("這個 model 沒有設定 publicWhen，不能公開讀取");
   }
   return reader(Model, { ...publicWhen }, { ownerId: 0 }).methods;
+}
+
+// 給第三方通知（例如付款結果）使用，因為通知沒有登入者。呼叫前一定要先驗證簽章。
+// 只會更新一筆完全符合 match 的資料，不回傳內容。沒有符合時回傳 false，
+// 所以把目前狀態放進 match，同一則通知重複送達也只會生效一次。
+export async function updateVerified(Model, match, data) {
+  assertGuarded(Model);
+  const key = Model[VERIFIED_KEY];
+  if (!key) throw new GuardError("這個 model 沒有設定 verifiedKey");
+  const scope = filterFields(Model, match);
+  if (typeof scope[key] !== "string" || !scope[key]) throw new GuardError(`match 必須包含 ${key}`);
+  const $set = plainFields(data, { allowArray: true });
+  const immutable = Object.values(Model.schema.paths).filter((path) => path.options.immutable).map((path) => path.path);
+  for (const field of Object.keys($set)) {
+    if ([key, ...immutable].some((path) => path === field || path.startsWith(`${field}.`))) {
+      throw new GuardError(`不可修改 ${field}`);
+    }
+  }
+  await connectDb();
+  const result = await scopeStorage.run(scope, () => Model.updateOne(scope, { $set }, { runValidators: true }).exec());
+  return result.matchedCount === 1;
 }

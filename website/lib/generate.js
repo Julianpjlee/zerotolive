@@ -1,4 +1,5 @@
 import { MAILGUN_EMAIL, NO_EMAIL } from "./email-source.js";
+import { PAYMENT_SOURCE } from "./payment-source.js";
 import { TEMPLATE_SOURCE } from "./template-source.js";
 import {
   ATTACHED_FILES,
@@ -17,6 +18,8 @@ const TOOL_BY_ID = new Map(TOOLS.map((tool) => [tool.id, tool]));
 
 // ── 選取規則 ────────────────────────────────────────────────
 
+const inGroup = (ids, group) => [...ids].some((id) => TOOL_BY_ID.get(id)?.group === group);
+
 // 只留下白名單中的 id，並補上固定項目、處理互斥與依賴。
 export function normalize(ids) {
   const wanted = new Set(ids);
@@ -30,8 +33,12 @@ export function normalize(ids) {
     }
     result.add(tool.id);
   }
+  // 被依賴的工具都排在前面，所以依序檢查一次就夠。
   for (const id of result) {
-    if (TOOL_BY_ID.get(id).requires?.some((required) => !result.has(required))) result.delete(id);
+    const { requires = [], requiresGroup } = TOOL_BY_ID.get(id);
+    if (requires.some((required) => !result.has(required)) || (requiresGroup && !inGroup(result, requiresGroup))) {
+      result.delete(id);
+    }
   }
   return result;
 }
@@ -45,6 +52,9 @@ export function toggle(selection, id) {
   } else {
     if (tool.group) for (const other of TOOLS) if (other.group === tool.group) next.delete(other.id);
     for (const required of tool.requires ?? []) next.add(required);
+    if (tool.requiresGroup && !inGroup(next, tool.requiresGroup)) {
+      next.add(TOOLS.find((other) => other.group === tool.requiresGroup).id);
+    }
     next.add(id);
   }
   return normalize(next);
@@ -54,7 +64,7 @@ export function clearGroup(selection, group) {
   return normalize([...selection].filter((id) => TOOL_BY_ID.get(id)?.group !== group));
 }
 
-// 使用者改了一個選項而連帶影響其他選項時，用一句話說明。
+// 使用者改了一個選項而連帶影響其他選項時，用一句話說明。id 是點選的工具；選「不需要」時是該組的第一個工具。
 export function changeNotice(before, after, id) {
   const messages = [];
   const groupOf = (toolId) => TOOL_BY_ID.get(toolId).group;
@@ -90,11 +100,15 @@ export function matchingPreset(selection) {
 export const fitsTemplate = (selection) => TEMPLATE_TOOLS.every((id) => selection.has(id));
 
 const hasAuth = (selection) => selection.has("better-auth") || selection.has("nextauth");
+const paymentTool = (selection) => TOOLS.find((tool) => PAYMENT_SOURCE[tool.id] && selection.has(tool.id));
+const paymentFiles = (selection) => PAYMENT_SOURCE[paymentTool(selection)?.id];
 const hasEmail = (selection) => selection.has("resend") || selection.has("mailgun");
 
 export function notices(selection) {
   const list = [];
-  if (selection.has("stripe")) list.push(TEXT.notices.stripeTaiwan, TEXT.notices.commercial);
+  if (selection.has("stripe")) list.push(TEXT.notices.stripeTaiwan);
+  if (paymentFiles(selection)) list.push(TEXT.notices.payment);
+  if (inGroup(selection, "payment")) list.push(TEXT.notices.commercial);
   if (hasEmail(selection)) {
     list.push(TEXT.notices.domain + (selection.has("better-auth") ? TEXT.notices.domainGoogle : ""));
   }
@@ -128,15 +142,16 @@ const templateUrl = () => (SITE.repoUrl ? `${SITE.repoUrl}/tree/${SITE.templateR
 const usesTemplate = (selection) => Boolean(templateUrl()) && fitsTemplate(selection);
 const isExtra = (tool) => !TEMPLATE_TOOLS.includes(tool.id);
 
-// 從零建立時要附上的檔案，格式為 [路徑, 內容]。
+// 要附上的檔案，格式為 [路徑, 內容]。使用範本時，只附上範本沒有的付款功能。
 export function attachedFiles(selection) {
-  if (usesTemplate(selection)) return [];
+  const payment = Object.entries(paymentFiles(selection) ?? {});
+  if (usesTemplate(selection)) return payment;
   const files = [...ATTACHED_FILES.always];
   if (selection.has("mongodb")) files.push(...ATTACHED_FILES.database);
   if (selection.has("better-auth")) files.push(...ATTACHED_FILES.auth);
   const result = files.map((path) => [path, TEMPLATE_SOURCE[path]]);
   if (selection.has("better-auth") || hasEmail(selection)) result.push(["lib/email.js", emailSource(selection)]);
-  return result;
+  return [...result, ...payment];
 }
 
 function emailSource(selection) {
@@ -262,6 +277,7 @@ export function deployMd(selection) {
         hasAuth(selection) && "用兩個帳號登入，確認彼此看不到對方的資料。",
         hasEmail(selection) && "確認信件能寄到自己的另一個信箱，並檢查垃圾信匣。",
         selection.has("stripe") && "用測試卡完成一次付款，確認 Webhook 顯示成功。",
+        paymentFiles(selection) && "在 `PAYMENT_MODE=test` 時用測試卡完成一次付款，確認付款的帳號看得到付費內容、其他帳號看不到。",
         services.length > 0 && "在各服務後台設定用量或費用警示。",
       ]),
     ],
@@ -288,9 +304,9 @@ function attachedSection(selection) {
   const files = attachedFiles(selection);
   if (files.length === 0) return null;
   const base = `${SITE.url}/ai/files/`;
-  // 只有與範本相同的檔案才有網址；寄信檔會依選擇而不同。
+  const published = new Map(aiFiles().map(([name, source]) => [source, name]));
   const link = (path, source) =>
-    SITE.url && source === TEMPLATE_SOURCE[path] ? `${base}${attachedFileName(path)}\n\n` : "";
+    SITE.url && published.has(sanitize(source)) ? `${base}${published.get(sanitize(source))}\n\n` : "";
   const blocks = files.map(
     ([path, source]) => `### \`${path}\`\n\n${link(path, source)}${fence(LANGUAGES[extension(path)], source)}`,
   );
@@ -305,6 +321,8 @@ function attachedSection(selection) {
 }
 
 const hasIntegration = (tools) => tools.some((tool) => tool.packages || tool.devPackages);
+const paymentStep = (selection) =>
+  paymentFiles(selection) && TEXT.agentSteps.payment(paymentTool(selection).formAction.join(" "));
 
 function agentSteps(selection) {
   const { agentSteps: steps } = TEXT;
@@ -315,11 +333,13 @@ function agentSteps(selection) {
       selection.has("stitch-skill") && steps.stitchFiles,
       steps.template,
       steps.templateFiles,
+      paymentFiles(selection) && steps.paymentFiles,
       steps.secrets,
       steps.authSecret,
       steps.database,
       selection.has("stitch-skill") && steps.stitch,
       steps.product,
+      paymentStep(selection),
       hasIntegration(selectedTools(selection).filter(isExtra)) && steps.integrate,
       steps.verify,
       steps.verifyData,
@@ -352,6 +372,7 @@ function agentSteps(selection) {
     (selection.has("nextauth") || (betterAuth && !hasEmail(selection))) && steps.google,
     selection.has("stitch-skill") && steps.stitch,
     steps.product,
+    paymentStep(selection),
     hasIntegration(selectedTools(selection).filter((tool) => tool.tier === "nice")) && steps.integrate,
     steps.verify,
     selection.has("mongodb") && steps.verifyData,
@@ -380,9 +401,13 @@ export function agentPrompt(selection) {
 
 export const AI_PRESETS = [SIMPLE_PRESET, ...PRESETS];
 
-// 每個附加檔案的純文字版，內容與範本相同。
-export const aiFiles = () =>
-  Object.entries(TEMPLATE_SOURCE).map(([path, source]) => [attachedFileName(path), sanitize(source)]);
+// 每個附加檔案的純文字版。依選擇而不同的檔案，檔名前面加上工具名稱。
+export function aiFiles() {
+  const variants = { ...PAYMENT_SOURCE, mailgun: { "lib/email.js": MAILGUN_EMAIL }, "no-email": { "lib/email.js": NO_EMAIL } };
+  const named = (files, prefix = "") =>
+    Object.entries(files).map(([path, source]) => [prefix + attachedFileName(path), sanitize(source)]);
+  return [...named(TEMPLATE_SOURCE), ...Object.entries(variants).flatMap(([id, files]) => named(files, `${id}-`))];
+}
 
 export function llmsTxt() {
   const link = (preset) => `${SITE.url}/ai/${preset.id}.txt`;
