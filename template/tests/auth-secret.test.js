@@ -36,6 +36,10 @@ describe("登入密鑰", () => {
       first,
     );
     assert.equal(derive({ MONGODB_URI: uri(STRONG.replace("k", "%6B")), VERCEL_ENV: "production" }), first);
+    // 同一個連線字串換了環境，不會沿用上一個環境的結果。
+    assert.notEqual(derive({ MONGODB_URI: uri(STRONG), VERCEL_ENV: "preview" }), first);
+    // 密碼裡有 @ 時，整段密碼都要算進去。
+    assert.notEqual(derive({ MONGODB_URI: uri(`${STRONG}@tail`), VERCEL_ENV: "production" }), first);
   });
 
   it("密碼、主機、資料庫或環境不同時，密鑰也不同", () => {
@@ -54,6 +58,9 @@ describe("登入密鑰", () => {
       uri("hunter2"),
       uri("aaaaaaaaaaaaaaaaaaaaaaaa"),
       uri("abcabcabcabcabcabcabc"),
+      // 自己建立的資料庫帳號，密碼再長也不推導。
+      `mongodb+srv://admin:${STRONG}@cluster.example.mongodb.net/`,
+      `mongodb+srv://Vercel-Admin-x@cluster.example.mongodb.net/`,
       "mongodb://localhost:27017/app",
       "",
       undefined,

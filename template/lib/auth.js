@@ -211,7 +211,8 @@ async function createAuth() {
     onAPIError: { errorURL: "/sign-in" },
     // 範本沒有修改密碼的畫面，所以關閉這個 API。要提供時再移除這一行，並要求登出其他裝置（revokeOtherSessions），
     // 同時刪除該使用者還沒用過的重設連結。
-    disabledPaths: ["/change-password"],
+    // 信箱驗證改由註冊信裡的設定密碼連結完成，也沒有更換信箱的功能，所以一併關閉用不到的驗證與換信箱 API。
+    disabledPaths: ["/change-password", "/verify-email", "/send-verification-email", "/change-email"],
     emailAndPassword: {
       enabled: true,
       requireEmailVerification: true,

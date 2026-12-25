@@ -273,7 +273,7 @@ export function deployMd(selection) {
         hasEnv &&
           "資料庫、登入與金流的變數只勾選 Production。預覽版需要這些功能時，另外建立測試用的資料庫與金鑰，不要和正式環境共用。",
         selection.has("better-auth") &&
-          `登入密鑰 \`BETTER_AUTH_SECRET\` 在 Vercel 可以不設定：資料庫由 Vercel 建立，或資料庫密碼是自動產生的長隨機字串時，網站會自動由資料庫密碼推導。網站出現「缺少環境變數 BETTER_AUTH_SECRET」時才需要設定，由 AI 執行時，取得同意後用 \`${VERCEL_SECRET("BETTER_AUTH_SECRET")}\` 直接寫進 Vercel，不要沿用本機的。`,
+          `登入密鑰 \`BETTER_AUTH_SECRET\` ：資料庫由 Vercel 建立（方法一）時不用設定，網站會自動由資料庫密碼推導。自己到 Atlas 建立（方法二）時必須設定，由 AI 執行時，取得同意後用 \`${VERCEL_SECRET("BETTER_AUTH_SECRET")}\` 直接寫進 Vercel，不要沿用本機的。`,
         selection.has("nextauth") &&
           `登入密鑰請重新產生一組，不要沿用本機的：\`${RANDOM_SECRET}\`。由 AI 執行時，取得同意後用 \`${VERCEL_SECRET("NEXTAUTH_SECRET")}\` 直接寫進 Vercel，密鑰不會顯示在畫面上，使用者不用自己複製貼上。`,
         selection.has("better-auth") && "`BETTER_AUTH_URL` 請留空，系統會自動使用正式網址。",

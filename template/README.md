@@ -20,7 +20,7 @@ cp .env.example .env.local
 npm run dev
 ```
 
-在 `.env.local` 填入 `MONGODB_URI`（本機資料庫沒有密碼時，也要填 `BETTER_AUTH_SECRET`），再開啟終端機顯示的網址。資料庫由 Vercel 建立時，可以用 `npx vercel env pull .env.development.local` 取得 `MONGODB_URI`。
+在 `.env.local` 填入 `MONGODB_URI`與 `BETTER_AUTH_SECRET`，再開啟終端機顯示的網址。資料庫由 Vercel 建立時，可以用 `npx vercel env pull .env.development.local` 取得 `MONGODB_URI`。
 
 註冊信會印在終端機。`npm run build` 加 `npm start` 屬於正式模式，沒有設定 Resend 時註冊頁會停用。
 
@@ -34,7 +34,7 @@ npm run dev
 
 網站上線後，首頁會帶你完成最後一步「開啟寄信」（在 Vercel 加入 Resend），會員就能註冊。
 
-- 登入密鑰 `BETTER_AUTH_SECRET` 可以不填：沒有填時，會由資料庫密碼自動推導（見 `lib/auth-secret.js`）。資料庫密碼太短時會要求你自己設定。更換資料庫密碼後，所有人都要重新登入。
+- 登入密鑰 `BETTER_AUTH_SECRET` 可以不填：資料庫由 Vercel 建立時，會由資料庫密碼自動推導（見 `lib/auth-secret.js`）。自己到 Atlas 建立資料庫時必須自己設定。連線字串要和密鑰一樣小心保管。更換資料庫密碼後，所有人都要重新登入。
 - 已經有 Vercel 專案時，也可以在專案的 Storage 分頁選 Create Database、MongoDB Atlas，效果相同。想自己到 Atlas 建立資料庫也可以，把連線字串填到 `MONGODB_URI` 就好。
 - `BETTER_AUTH_URL` 請留空。若使用 Google 登入，在 Google Cloud 加入回呼網址 `https://你的網域/api/auth/callback/google`。
 

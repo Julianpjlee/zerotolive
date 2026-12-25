@@ -168,7 +168,7 @@ export const TOOLS = [
     env: [
       [
         "BETTER_AUTH_SECRET",
-        `資料庫由 Vercel 建立（或密碼是自動產生的長隨機字串）時可以留空，會自動由資料庫密碼推導。要自己設定時，填至少 32 字元的隨機字串。產生方式：${RANDOM_SECRET}`,
+        `資料庫由 Vercel 建立時可以留空，會自動由資料庫密碼推導；自己建立資料庫時必填。填至少 32 字元的隨機字串。產生方式：${RANDOM_SECRET}`,
       ],
       ["BETTER_AUTH_URL", "本機與 Vercel 請留空，會自動判斷。只有自行架站，或要指定其他正式網址時才填"],
       ["GOOGLE_CLIENT_ID", "Google 登入。有寄信服務時可以留空；兩個都填才會顯示按鈕"],
