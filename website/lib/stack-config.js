@@ -166,7 +166,10 @@ export const TOOLS = [
     url: "https://better-auth.com/docs",
     packages: ["better-auth@1", "@better-auth/mongo-adapter@1", "mongodb@7"],
     env: [
-      ["BETTER_AUTH_SECRET", `至少 32 字元的隨機字串。產生方式：${RANDOM_SECRET}`],
+      [
+        "BETTER_AUTH_SECRET",
+        `資料庫由 Vercel 建立（或密碼是自動產生的長隨機字串）時可以留空，會自動由資料庫密碼推導。要自己設定時，填至少 32 字元的隨機字串。產生方式：${RANDOM_SECRET}`,
+      ],
       ["BETTER_AUTH_URL", "本機與 Vercel 請留空，會自動判斷。只有自行架站，或要指定其他正式網址時才填"],
       ["GOOGLE_CLIENT_ID", "Google 登入。有寄信服務時可以留空；兩個都填才會顯示按鈕"],
       ["GOOGLE_CLIENT_SECRET", "Google 登入，與上一項成對填寫"],
@@ -241,8 +244,9 @@ export const TOOLS = [
       title: "設定 Resend 寄信",
       link: "https://resend.com/signup",
       steps: [
-        "註冊後到 API Keys（https://resend.com/api-keys ）按 Create API Key，Permission 選 Sending access，把金鑰填到 `RESEND_API_KEY`。只要這一個值就能開始測試。",
-        "測試階段：`EMAIL_FROM` 留空，網站會使用 Resend 的測試寄件人 `onboarding@resend.dev`。這時 Resend 只會寄到你註冊 Resend 帳號的那個信箱，所以只有你自己能註冊；其他信箱註冊會看到「這個網站還在測試階段，目前只有站長的信箱可以註冊」。要向使用者說明這只是測試狀態。",
+        "最省事的做法：在 Vercel 的 Marketplace 加入 Resend（https://vercel.com/marketplace/resend ），選免費方案並連到這個專案，`RESEND_API_KEY` 會自動填好，再重新部署。由 AI 執行時，取得同意後使用 `npx vercel integration add resend --no-env-pull`，條款與方案由使用者自己在瀏覽器確認。",
+        "已經有 Resend 帳號時：到 API Keys（https://resend.com/api-keys ）按 Create API Key，Permission 選 Sending access，把金鑰填到 `RESEND_API_KEY`。",
+        "測試階段：`EMAIL_FROM` 留空，網站會使用 Resend 的測試寄件人 `onboarding@resend.dev`。這時 Resend 只會寄到你註冊 Resend 帳號的那個信箱，所以只有你自己能註冊；其他信箱註冊會看到「目前還沒開放註冊」。要向使用者說明這只是測試狀態。",
         "正式開放：在 Domains 新增你的網域，依畫面設定 DNS 紀錄並等待驗證完成，再把 `EMAIL_FROM` 設成該網域的寄件人並重新部署。沒有網域時，可以先只用 Google 登入。",
       ],
     },
@@ -723,26 +727,18 @@ export const SIMPLE_PRESET = {
 // 公開範本已內建的組合；選擇符合時，AI 會直接從範本開始。
 export const TEMPLATE_TOOLS = CORE;
 
-// 「Deploy with Vercel」按鈕要使用者填的變數。MONGODB_URI 由下方的資料庫整合自動填好，EMAIL_FROM 留空時使用測試寄件人。
-export const TEMPLATE_ENV = ["BETTER_AUTH_SECRET", "RESEND_API_KEY"];
+// 一鍵部署按鈕要使用者填的變數：沒有。MONGODB_URI 由下方的資料庫整合自動填好，登入密鑰由範本自動推導。
+export const TEMPLATE_ENV = [];
 
 // 按鈕會請 Vercel 在部署時一併建立的資料庫（Vercel Marketplace 的 MongoDB Atlas，2026-12 依官方文件查證）。
 export const TEMPLATE_STORES = [
   { type: "integration", integrationSlug: "mongodbatlas", productSlug: "atlas", protocol: "storage" },
 ];
 
-// 網站上「一鍵部署」的步驟說明。
-export const DEPLOY_GUIDE = {
-  title: "一鍵部署怎麼做（約 5 分鐘）",
-  resendUrl: "https://resend.com/api-keys",
-  steps: {
-    secret: "產生登入密鑰。密鑰只在你的瀏覽器裡產生，不會傳到任何地方。",
-    resend: "到 Resend 註冊並建立一組 API Key（Permission 選 Sending access），先複製起來。",
-    deploy:
-      "按「Deploy with Vercel」。Vercel 會請你建立 MongoDB Atlas 資料庫，選 Free 方案並接受條款即可，連線字串會自動填好。接著把上面兩個值貼到 BETTER_AUTH_SECRET 與 RESEND_API_KEY，按 Deploy。",
-    after:
-      "部署完成後，先用你註冊 Resend 的那個信箱註冊試用。要開放其他人註冊，必須先在 Resend 驗證自己的網域，再到 Vercel 設定 EMAIL_FROM。",
-  },
+// 首頁的一鍵部署區塊。
+export const DEPLOY_BUTTON = {
+  label: "一鍵部署",
+  hint: "免費，不用準備任何東西。會跳到 Vercel，照畫面按幾次確認就上線。",
 };
 
 export const PROJECT_DIR = "my-app";
@@ -764,6 +760,7 @@ export const ATTACHED_FILES = {
   database: ["lib/db/connect.js", "lib/db/name.js", "lib/db/guard.js", "tests/guard.test.js"],
   auth: [
     "lib/auth.js",
+    "lib/auth-secret.js",
     "lib/auth-client.js",
     "lib/auth-messages.js",
     "lib/session.js",
@@ -873,7 +870,7 @@ export const TEXT = {
     secrets:
       "建立環境變數檔：只有在 `.env.local` 不存在時，才由你從 `.env.example` 複製一份。檔案已存在就不要讀取或修改，請使用者自己補上缺少的變數。第三方服務的密鑰由使用者填寫，可以先留空。",
     authSecret:
-      "剛建立 `.env.local` 時，直接在登入密鑰（`BETTER_AUTH_SECRET` 或 `NEXTAUTH_SECRET`）寫入新產生的隨機字串，不要顯示內容。部署時另外為 Vercel 產生一組，不要沿用本機的，做法見「部署清單」。",
+      "剛建立 `.env.local` 時，直接在登入密鑰（`BETTER_AUTH_SECRET` 或 `NEXTAUTH_SECRET`）寫入新產生的隨機字串，不要顯示內容。部署到 Vercel 時的做法見「部署清單」，不要沿用本機的。",
     database:
       "請使用者依「部署清單」建立資料庫，先問他要用哪一種方法。選方法一（由 Vercel 建立）時，取得同意後由你執行清單中的指令，使用者只需要在瀏覽器登入 Vercel、接受條款並選 Free 方案；指令失敗時改用方法二。選方法二時，由使用者自己填好 `.env.local` 的 `MONGODB_URI`。還沒完成時可以繼續開發與建置，但需要資料庫的功能都不能用，只能檢查其他頁面；完成後要告訴使用者哪些功能還沒測試。",
     payment: (hosts) =>

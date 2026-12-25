@@ -750,6 +750,7 @@ import { betterAuth } from "better-auth";
 import { APIError, createAuthMiddleware } from "better-auth/api";
 import { nextCookies } from "better-auth/next-js";
 import { mongodbAdapter } from "@better-auth/mongo-adapter";
+import { authSecret } from "./auth-secret";
 import { databaseOptions } from "./db/name";
 import { isEmailEnabled, sendEmail } from "./email";
 
@@ -927,16 +928,16 @@ async function applySignUpName(ctx) {
 }
 
 async function createAuth() {
-  const { MONGODB_URI, BETTER_AUTH_SECRET, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, VERCEL } = process.env;
+  const { MONGODB_URI, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, VERCEL } = process.env;
   if (!MONGODB_URI) throw new Error("缺少環境變數 MONGODB_URI");
-  if (!BETTER_AUTH_SECRET) throw new Error("缺少環境變數 BETTER_AUTH_SECRET");
-  if (BETTER_AUTH_SECRET.length < 32) throw new Error("BETTER_AUTH_SECRET 至少需要 32 個字元");
+  // 沒有設定 BETTER_AUTH_SECRET 時，由資料庫密碼推導，見 lib/auth-secret.js。
+  const secret = authSecret();
 
   const client = await connectClient();
 
   const auth = betterAuth({
     ...siteUrls(),
-    secret: BETTER_AUTH_SECRET,
+    secret,
     database: mongodbAdapter(client.db(databaseOptions(MONGODB_URI).dbName), { client }),
     rateLimit: {
       enabled: process.env.NODE_ENV === "production",
@@ -1039,6 +1040,52 @@ export function getAuth() {
 export const isGoogleEnabled = () =>
   Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET);
 `,
+  "lib/auth-secret.js": `import { scryptSync } from "node:crypto";
+import { databaseOptions } from "./db/name.js";
+
+const PARTS = /^mongodb(?:\\+srv)?:\\/\\/([^:@/]+):([^@/]+)@([^/?]+)(?:\\/([^?]*))?/;
+const MIN_LENGTH = 16;
+const MIN_DISTINCT = 10;
+
+let cached;
+
+/**
+ * 登入密鑰。有設定 BETTER_AUTH_SECRET 時以它為準。
+ *
+ * 沒有設定時，從 MONGODB_URI 裡的資料庫密碼推導，部署時就不用另外準備一組密鑰。
+ * 這個密碼不存在資料庫裡，所以資料庫內容或備份外流時，別人仍然無法偽造登入狀態；
+ * 拿得到連線字串的人本來就能讀寫整個資料庫，因此不會多出新的風險。
+ * 密碼太短或太簡單時不推導，改為要求自行設定，避免有人拿自己的登入狀態反推資料庫密碼。
+ * 更換資料庫密碼後，所有人都要重新登入。
+ */
+export function authSecret() {
+  const { BETTER_AUTH_SECRET, MONGODB_URI } = process.env;
+  if (BETTER_AUTH_SECRET) {
+    if (BETTER_AUTH_SECRET.length < 32) throw new Error("BETTER_AUTH_SECRET 至少需要 32 個字元");
+    return BETTER_AUTH_SECRET;
+  }
+
+  if (cached?.uri === MONGODB_URI) return cached.secret;
+  const [, user, encoded, host, name = ""] = PARTS.exec(MONGODB_URI ?? "") ?? [];
+  let password = encoded ?? "";
+  try {
+    password = decodeURIComponent(password);
+  } catch {
+    // 不是合法的編碼時，直接使用原本的字串。
+  }
+  if (password.length < MIN_LENGTH || new Set(password).size < MIN_DISTINCT) {
+    throw new Error(
+      "缺少環境變數 BETTER_AUTH_SECRET。資料庫密碼是自動產生的長隨機字串時可以不填；目前的密碼太短，請自行設定",
+    );
+  }
+  // 不同環境使用不同的資料庫名稱，所以正式環境與預覽版的密鑰也不同。
+  const database = databaseOptions(MONGODB_URI).dbName ?? name;
+  const salt = \`zerotolive:auth:v1|\${user}@\${host}|\${database}\`;
+  const secret = scryptSync(password, salt, 32, { N: 2 ** 15, r: 8, p: 1, maxmem: 64 * 1024 * 1024 }).toString("hex");
+  cached = { uri: MONGODB_URI, secret };
+  return secret;
+}
+`,
   "lib/auth-client.js": `"use client";
 import { createAuthClient } from "better-auth/react";
 
@@ -1053,9 +1100,9 @@ export const authClient = createAuthClient();
   PASSWORD_TOO_SHORT: "密碼至少需要 8 個字元",
   PASSWORD_TOO_LONG: "密碼最多 128 個字元",
   INVALID_TOKEN: "連結已失效，請重新申請",
-  EMAIL_NOT_CONFIGURED: "網站還沒設定寄信功能，暫時無法使用信箱註冊或重設密碼",
+  EMAIL_NOT_CONFIGURED: "目前還沒開放註冊",
   EMAIL_SEND_FAILED: "信件寄送失敗，請稍後再試",
-  EMAIL_TEST_MODE: "這個網站還在測試階段，目前只有站長的信箱可以註冊",
+  EMAIL_TEST_MODE: "目前還沒開放註冊。如果你是站長，請用你註冊 Resend 的信箱",
   INVALID_ORIGIN: "目前的網址與網站設定不符，請改用正式網址，或檢查 BETTER_AUTH_URL",
   AUTH_UNAVAILABLE: "登入服務暫時無法連線，請稍後再試",
 };
@@ -1415,7 +1462,7 @@ export default function SignUpPage() {
   const description = emailEnabled ? "我們會寄信給你，由你設定密碼" : "目前只開放使用 Google 建立帳號";
 
   return (
-    <AuthShell title="建立帳號" description={isGoogleEnabled() || emailEnabled ? description : "目前無法建立帳號"}>
+    <AuthShell title="建立帳號" description={isGoogleEnabled() || emailEnabled ? description : "網站準備中"}>
       <AuthForm mode="sign-up" googleEnabled={isGoogleEnabled()} emailEnabled={emailEnabled} />
     </AuthShell>
   );
@@ -1545,7 +1592,8 @@ describe("登入流程", () => {
       env: {
         ...process.env,
         MONGODB_URI: databaseUri,
-        BETTER_AUTH_SECRET: randomBytes(32).toString("hex"),
+        // TEST_DERIVED_SECRET=1 時不設定密鑰，改測由資料庫密碼推導的做法（連線字串要有夠長的密碼）。
+        BETTER_AUTH_SECRET: process.env.TEST_DERIVED_SECRET ? "" : randomBytes(32).toString("hex"),
         BETTER_AUTH_URL: "",
         // 清空寄信設定，信件只會印在終端機，不會真的寄出。
         RESEND_API_KEY: "",
@@ -1674,6 +1722,9 @@ const isProduction = () => process.env.NODE_ENV === "production";
 
 // 正式模式一定要設定寄信，否則 sendEmail() 會拋錯，註冊頁也會停用。
 export const isEmailEnabled = () => !isProduction() || Boolean(process.env.RESEND_API_KEY);
+
+// 還沒設定自己的寄件人：信只會寄到站長自己的信箱，其他人還不能註冊。
+export const isEmailTestMode = () => Boolean(process.env.RESEND_API_KEY) && !process.env.EMAIL_FROM;
 
 export async function sendEmail({ to, subject, text }) {
   if (!isEmailEnabled()) throw new Error("缺少環境變數 RESEND_API_KEY");

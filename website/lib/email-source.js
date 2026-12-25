@@ -10,6 +10,9 @@ const isConfigured = () =>
 // 正式模式一定要設定寄信，否則 sendEmail() 會拋錯，註冊頁也會停用。
 export const isEmailEnabled = () => !isProduction() || isConfigured();
 
+// Mailgun 沒有只能寄給自己的測試階段。
+export const isEmailTestMode = () => false;
+
 export async function sendEmail({ to, subject, text }) {
   if (!isEmailEnabled()) {
     throw new Error("缺少環境變數 MAILGUN_API_KEY、MAILGUN_DOMAIN 或 EMAIL_FROM");
@@ -44,6 +47,7 @@ export const NO_EMAIL = `import "server-only";
 
 // 這個網站沒有寄信服務，因此信箱註冊與重設密碼一律停用。
 export const isEmailEnabled = () => false;
+export const isEmailTestMode = () => false;
 
 export async function sendEmail() {
   throw new Error("這個網站沒有設定寄信服務");

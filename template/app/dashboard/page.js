@@ -3,6 +3,8 @@ import { CreateProjectForm, DeleteProjectButton } from "@/components/project-for
 import { SignOutButton } from "@/components/sign-out-button";
 import { guard } from "@/lib/db/guard";
 import { Project } from "@/lib/db/models/project";
+import { isGoogleEnabled } from "@/lib/auth";
+import { isEmailTestMode } from "@/lib/email";
 import { requireSession } from "@/lib/session";
 
 export const metadata = { title: "儀表板" };
@@ -21,6 +23,17 @@ export default async function DashboardPage({ searchParams }) {
         </div>
         <SignOutButton />
       </header>
+
+      {isEmailTestMode() && !isGoogleEnabled() && (
+        <section className="grid gap-2 rounded-lg border px-4 py-3 text-sm">
+          <h2 className="font-medium">目前只有你能註冊</h2>
+          <p className="text-muted-foreground">信只會寄到你自己的信箱，先自己試用沒問題。</p>
+          <p className="text-muted-foreground">
+            要讓別人註冊，需要一個自己的網址（例如 mysite.com）：先在 Resend 加入你的網址，再到 Vercel 新增{" "}
+            <code>EMAIL_FROM</code>，填 <code>hello@你的網址</code>，然後重新部署。
+          </p>
+        </section>
+      )}
 
       <CreateProjectForm />
 

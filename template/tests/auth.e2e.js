@@ -86,7 +86,8 @@ describe("登入流程", () => {
       env: {
         ...process.env,
         MONGODB_URI: databaseUri,
-        BETTER_AUTH_SECRET: randomBytes(32).toString("hex"),
+        // TEST_DERIVED_SECRET=1 時不設定密鑰，改測由資料庫密碼推導的做法（連線字串要有夠長的密碼）。
+        BETTER_AUTH_SECRET: process.env.TEST_DERIVED_SECRET ? "" : randomBytes(32).toString("hex"),
         BETTER_AUTH_URL: "",
         // 清空寄信設定，信件只會印在終端機，不會真的寄出。
         RESEND_API_KEY: "",
