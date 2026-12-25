@@ -256,8 +256,8 @@ describe("範本網址", () => {
 
       SITE.repoUrl = "https://github.com/example/site";
       assert.ok(gen.installCommands(mvp)[0].includes(` --example https://github.com/example/site/tree/${SITE.templateRef}/template `));
-      // 範本固定在標籤，不直接跟著分支變動。
-      assert.match(SITE.templateRef, /^v\d+\.\d+\.\d+$/);
+      // 範本固定在 commit 編號或版本標籤，不直接跟著分支變動。
+      assert.match(SITE.templateRef, /^([0-9a-f]{40}|v\d+\.\d+\.\d+)$/);
       assert.equal(gen.installCommands(mvp).length, 2);
       assert.match(gen.installCommands(stripe).at(-1), /^npm install stripe@/);
       assert.match(gen.installCommands(gen.toggle(mvp, "daisyui"))[0], /--tailwind/);
