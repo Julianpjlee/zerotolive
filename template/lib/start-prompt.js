@@ -1,0 +1,31 @@
+// 起始畫面（app/page.js）給 AI 的指示。只用得到公開的資訊：網站網址與 Repo 名稱。
+const REPO_NAME = /^[\w.-]{1,100}$/;
+export const IDEA_MAX = 300;
+
+/** Vercel 提供的 Repo 名稱。格式不對就當作沒有，避免把奇怪的內容放進指示。 */
+export function repoName(value = process.env.VERCEL_GIT_REPO_SLUG) {
+  return typeof value === "string" && REPO_NAME.test(value) ? value : "";
+}
+
+export function startPrompt({ idea = "", origin = "", repo = "", membersOpen = false } = {}) {
+  const wish = idea.replace(/\s+/g, " ").trim().slice(0, IDEA_MAX);
+  const code = repoName(repo)
+    ? `在我的 GitHub 帳號裡，Repo 名稱是「${repoName(repo)}」。`
+    : "在我的 GitHub 帳號裡，是部署時 Vercel 自動建立的 Repo。找不到的話，請我到 Vercel 專案頁按「Repository」，把網址貼給你。";
+
+  return [
+    "我用 ZeroToLive 的「一鍵部署」建好了一個網站，請幫我接著做。",
+    "",
+    wish ? `我想做的：${wish}` : "我還沒想好要做什麼。請先問我幾個簡單的問題，幫我決定。",
+    "",
+    `網站網址：${origin}`,
+    `程式碼：${code}`,
+    "",
+    "請這樣做：",
+    "1. 先讀 Repo 裡的 AGENTS.md，照裡面的規則做。",
+    "2. 我不懂技術。請用簡單的話跟我說，一次只問一件事。",
+    "3. 先把首頁（app/page.js）換成我的網站，再一步一步加功能。",
+    "4. 推到 main 之前，先跟我說你改了什麼，我同意再推。推上去後 Vercel 會自動更新網站。",
+    ...(membersOpen ? [] : [`5. 會員註冊還沒開。等網站真的需要會員時，再請我打開 ${origin}/setup 照著做。`]),
+  ].join("\n");
+}

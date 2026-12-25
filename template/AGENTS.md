@@ -33,6 +33,12 @@ Next.js 16（App Router、JavaScript）、Tailwind CSS 4、shadcn/ui、MongoDB A
 - 修改密碼的 API 預設關閉（`lib/auth.js` 的 `disabledPaths`）。要提供修改密碼時才移除，並要求 `revokeOtherSessions: true`，同時刪除該使用者還沒用過的重設連結。
 - 不要放寬 `lib/auth.js` 對第三方登入的檢查：Google 回報信箱未驗證時不建立帳號，也不開放直接送出 Google 憑證的登入（`disableIdTokenSignIn`）。加入其他登入方式前，先確認它會驗證信箱。
 
+## 接手剛部署好的網站
+
+- 首頁 `app/page.js` 是起始畫面，第一步就把它換成使用者的網站首頁，並刪除 `components/start-form.js`、`lib/start-prompt.js` 與 `tests/start-prompt.test.js`。同時把 `app/layout.js` 的標題與說明改成使用者的網站。
+- 會員註冊一開始是關的，因為還不能寄信。網站用不到會員時不要提；需要會員時，新首頁要放上 `/sign-up` 與 `/sign-in` 的連結，並請使用者打開網站的 `/setup` 照步驟做。這些步驟要登入第三方服務，由使用者自己完成。
+- 推到 `main` 會直接更新正式網站，所以推之前要先取得使用者同意。
+
 ## 安全標頭
 
 - 加裝需要外部網域的工具時，只在 `next.config.mjs` 的 Content-Security-Policy 加入該工具官方文件列出的網域，不要整段移除。

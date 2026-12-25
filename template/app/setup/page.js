@@ -5,7 +5,7 @@ import { isGoogleEnabled } from "@/lib/auth";
 import { hasAuthSecret } from "@/lib/auth-secret";
 import { isEmailEnabled } from "@/lib/email";
 
-export const metadata = { title: "完成設定", robots: { index: false } };
+export const metadata = { title: "開啟會員註冊", robots: { index: false } };
 export const dynamic = "force-dynamic";
 
 // 給站長看的下一步。只有固定的說明文字，不顯示任何設定值；設定完成後這一頁就會消失。
@@ -27,7 +27,7 @@ export default function SetupPage() {
   if (isEmailEnabled() || isGoogleEnabled()) notFound();
 
   return (
-    <AuthShell title="網站上線了" description="還差一步：開啟寄信，會員才能註冊">
+    <AuthShell title="開啟會員註冊" description="先開啟寄信，會員才能註冊">
       <ol className="grid list-decimal gap-2 pl-5 text-sm">
         <li>按下面的按鈕，到 Vercel。</li>
         <li>按 Install，選免費方案，連到這個網站的專案。</li>
