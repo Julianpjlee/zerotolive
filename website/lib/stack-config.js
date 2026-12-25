@@ -5,7 +5,7 @@
 
 export const SITE = {
   name: "ZeroToLive",
-  tagline: "免費把網站架起來：一鍵部署，或交給 AI",
+  tagline: "按一下，免費把網站架起來",
   // 上線後填入，例如 "https://zerotolive.example.com"（結尾不加斜線）
   url: "https://zerotolive-ochre.vercel.app",
   // 本專案公開後的 GitHub 網址，例如 "https://github.com/你的帳號/zerotolive"
@@ -738,7 +738,7 @@ export const TEMPLATE_STORES = [
 // 首頁的一鍵部署區塊。
 export const DEPLOY_BUTTON = {
   label: "一鍵部署",
-  hint: "免費，不用準備任何東西。會跳到 Vercel，照畫面按幾次確認就上線。",
+  hint: "會跳到 Vercel，照畫面按幾次確認就上線。",
 };
 
 export const PROJECT_DIR = "my-app";

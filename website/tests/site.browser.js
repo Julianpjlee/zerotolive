@@ -38,7 +38,8 @@ async function start() {
   base = `http://127.0.0.1:${server.address().port}`;
 }
 
-async function open(options = {}) {
+async function open({ expand, ...options } = {}) {
+  options = { ...options };
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, ...options });
   const page = await context.newPage();
   const problems = [];
@@ -48,6 +49,10 @@ async function open(options = {}) {
     if (!request.url().startsWith(base)) problems.push(`對外連線：${request.url()}`);
   });
   await page.goto(base);
+  // 自己挑功能預設收起來，測試前先展開（關閉 JavaScript 時沒有作用）。
+  if (options.javaScriptEnabled !== false && expand !== false) {
+    await page.getByRole("button", { name: /自己挑功能/ }).click();
+  }
   return { context, page, problems };
 }
 
@@ -118,6 +123,19 @@ describe("建置後的網站", () => {
       await copy.scrollIntoViewIfNeeded();
       const box = await copy.boundingBox();
       assert.ok(box.y >= -1 && box.y + box.height <= height + 1, `${width}x${height} 看不到「複製本頁」（${JSON.stringify(box)}）`);
+      await context.close();
+    }
+  });
+
+  it("一開始只突出一鍵部署，自己挑功能收在後面", async () => {
+    for (const [width, height] of [[390, 844], [1440, 900]]) {
+      const { context, page } = await open({ viewport: { width, height }, expand: false });
+      const deploy = await page.getByRole("link", { name: "一鍵部署" }).first().boundingBox();
+      assert.ok(deploy.y + deploy.height <= height, `${width}px 第一個畫面看不到「一鍵部署」`);
+      assert.equal(await page.getByRole("button", { name: "複製給 AI" }).count(), 0);
+      assert.equal(await page.getByRole("link", { name: "查看結果" }).count(), 0);
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+      assert.ok(overflow <= 0, `${width}px 寬度超出 ${overflow}px`);
       await context.close();
     }
   });
