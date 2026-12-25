@@ -7,7 +7,7 @@ export const SITE = {
   name: "ZeroToLive",
   tagline: "勾選需求，交給 AI 把網站架起來",
   // 上線後填入，例如 "https://zerotolive.example.com"（結尾不加斜線）
-  url: "",
+  url: "https://zerotolive-ochre.vercel.app",
   // 本專案公開後的 GitHub 網址，例如 "https://github.com/你的帳號/zerotolive"
   // 留空時，兩個官方按鈕會顯示「即將推出」，安裝指令改為從零建立。
   repoUrl: "https://github.com/Julianpjlee/zerotolive",
