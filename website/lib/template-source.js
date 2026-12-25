@@ -227,19 +227,37 @@ function assertGuarded(Model) {
 
 const hasField = (Model, field) => Object.hasOwn(Model.schema.paths, field);
 
+// 公開讀取時，不回傳的欄位（ownerId 與 select: false）也不能拿來篩選或排序，否則可以一次一次猜出內容。
+const isHidden = (Model, field, projection) =>
+  Boolean(projection) && (projection[field] === 0 || Model.schema.path(field).options.select === false);
+
 // 查詢條件只能使用 model 裡有的欄位，打錯字時會拋錯，不會變成沒有條件。
-function filterFields(Model, filter) {
+function filterFields(Model, filter, projection) {
   const fields = plainFields(filter);
   for (const field of Object.keys(fields)) {
     if (!hasField(Model, field)) throw new GuardError(\`沒有這個欄位：\${field}\`);
+    if (isHidden(Model, field, projection)) throw new GuardError(\`不可用 \${field} 篩選\`);
   }
   return fields;
+}
+
+// 連線並等索引建好。全新的資料庫若沒等，同時寫入的重複資料會讓 unique 索引建不起來，之後也不會再擋重複。
+async function ready(Model) {
+  await connectDb();
+  try {
+    await Model.init();
+  } catch (cause) {
+    Model.$init = undefined; // 清掉失敗的結果，修好資料後下次會重試。
+    const error = new GuardError(\`\${Model.modelName} 的索引建立失敗。多半是 unique 欄位已有重複資料，請先清除重複的資料\`);
+    error.cause = cause;
+    throw error;
+  }
 }
 
 function sortFields(Model, sort, projection) {
   const fields = {};
   for (const [field, direction] of Object.entries(sort)) {
-    if (!hasField(Model, field) || projection?.[field] === 0) throw new GuardError(\`不可用 \${field} 排序\`);
+    if (!hasField(Model, field) || isHidden(Model, field, projection)) throw new GuardError(\`不可用 \${field} 排序\`);
     if (direction !== 1 && direction !== -1) throw new GuardError("排序方向只能是 1 或 -1");
     fields[field] = direction;
   }
@@ -255,12 +273,12 @@ const idFilter = (id) => {
 // guard 與 publicReader 共用的讀取方法；scope 永遠最後合併，不會被外部條件覆蓋。
 function reader(Model, scope, projection) {
   const run = async (operation) => {
-    await connectDb();
+    await ready(Model);
     return scopeStorage.run(scope, operation);
   };
 
   const fetchPage = async ({ filter, sort = { createdAt: -1 }, limit = 50, page = 1 } = {}) => {
-    const where = { ...filterFields(Model, filter), ...scope };
+    const where = { ...filterFields(Model, filter, projection), ...scope };
     const order = sortFields(Model, sort, projection);
     const size = Math.min(Math.max(Math.trunc(Number(limit)) || 50, 1), 100);
     const index = Math.max(Math.trunc(Number(page)) || 1, 1);
@@ -291,7 +309,7 @@ function reader(Model, scope, projection) {
         return byId ? run(() => Model.findOne({ ...byId, ...scope }, projection).lean().exec()) : null;
       },
       count: async (filter) => {
-        const where = { ...filterFields(Model, filter), ...scope };
+        const where = { ...filterFields(Model, filter, projection), ...scope };
         return run(() => Model.countDocuments(where).exec());
       },
     },
@@ -374,7 +392,7 @@ export async function updateVerified(Model, match, data) {
       throw new GuardError(\`不可修改 \${field}\`);
     }
   }
-  await connectDb();
+  await ready(Model);
   const result = await scopeStorage.run(scope, () => Model.updateOne(scope, { $set }, { runValidators: true }).exec());
   return result.matchedCount === 1;
 }
@@ -402,6 +420,7 @@ const Item = defineModel(
     amount: { type: Number, default: 0 },
     tags: { type: [String], default: undefined },
     published: { type: Boolean, default: false },
+    secret: { type: String, select: false },
   },
   { publicWhen: { published: true } },
 );
@@ -641,6 +660,27 @@ describe("資料隔離（需要 TEST_MONGODB_URI）", { skip: !databaseUri }, ()
     assert.equal(await guard(First, alice).count(), 0);
   });
 
+  it("公開讀取不能用隱藏欄位篩選或排序", async () => {
+    const open = await guard(Item, bob).create({ name: "有隱藏欄位", published: true, secret: "s3cret" });
+    const visitor = publicReader(Item);
+    assert.equal((await visitor.get(open._id)).secret, undefined);
+    await assert.rejects(visitor.count({ secret: "s3cret" }), GuardError);
+    await assert.rejects(visitor.list({ filter: { secret: "s3cret" } }), GuardError);
+    await assert.rejects(visitor.list({ sort: { secret: 1 } }), GuardError);
+    await assert.rejects(visitor.count({ ownerId: "bob" }), GuardError);
+    // 擁有者自己仍然可以用它篩選。
+    assert.equal(await guard(Item, bob).count({ secret: "s3cret" }), 1);
+    await guard(Item, bob).remove(open._id);
+  });
+
+  it("全新的資料表同時寫入重複的值，只有一筆成功", async () => {
+    const Unique = defineModel(\`GuardTestUnique\${Date.now()}\`, { code: { type: String, unique: true } });
+    const results = await Promise.allSettled([1, 2, 3, 4, 5].map(() => guard(Unique, alice).create({ code: "same" })));
+    assert.equal(results.filter((result) => result.status === "fulfilled").length, 1);
+    assert.equal(await guard(Unique, alice).count({ code: "same" }), 1);
+    await mongoose.connection.dropCollection(Unique.collection.name);
+  });
+
   it("無效 id 不會拋錯", async () => {
     assert.equal(await guard(Item, alice).get("not-an-id"), null);
     assert.equal(await guard(Item, alice).get({ $ne: null }), null);
@@ -724,6 +764,10 @@ const limitProfile = async (user) => ({
     ...(typeof user.image === "string" && user.image.length > 2048 && { image: null }),
   },
 });
+
+// Google 回傳「信箱未驗證」時不建立帳號。否則別人可以先用你的信箱建立帳號，等你啟用後再用同一個 Google 帳號登入。
+const createProfile = async (user, ctx) =>
+  ctx?.path?.startsWith("/callback/") && !user.emailVerified ? false : limitProfile(user);
 
 /**
  * 註冊流程：只收姓名與信箱，密碼由信箱主人點開信中連結後自己設定。
@@ -847,6 +891,9 @@ async function createAuth() {
       ipAddress: { ipAddressHeaders: VERCEL ? ["x-vercel-forwarded-for"] : ["x-forwarded-for"] },
     },
     onAPIError: { errorURL: "/sign-in" },
+    // 範本沒有修改密碼的畫面，所以關閉這個 API。要提供時再移除這一行，並要求登出其他裝置（revokeOtherSessions），
+    // 同時刪除該使用者還沒用過的重設連結。
+    disabledPaths: ["/change-password"],
     emailAndPassword: {
       enabled: true,
       requireEmailVerification: true,
@@ -877,6 +924,14 @@ async function createAuth() {
           ],
         });
         if (!user.emailVerified) {
+          // 啟用前就連結的 Google 等登入方式，沒有證明屬於信箱主人，一併移除。
+          await adapter.deleteMany({
+            model: "account",
+            where: [
+              { field: "userId", value: user.id },
+              { field: "providerId", operator: "ne", value: "credential" },
+            ],
+          });
           await internalAdapter.updateUser(user.id, { emailVerified: true });
           return;
         }
@@ -899,7 +954,7 @@ async function createAuth() {
       GOOGLE_CLIENT_ID && GOOGLE_CLIENT_SECRET
         ? { google: { clientId: GOOGLE_CLIENT_ID, clientSecret: GOOGLE_CLIENT_SECRET } }
         : {},
-    databaseHooks: { user: { create: { before: limitProfile }, update: { before: limitProfile } } },
+    databaseHooks: { user: { create: { before: createProfile }, update: { before: limitProfile } } },
     hooks: { before: beforeAuth, after: afterAuth },
     plugins: [nextCookies()],
   });
@@ -1390,6 +1445,34 @@ const tokens = (email) =>
     .filter((mail) => mail.includes(\`收件人：\${email}\\n\`))
     .map((mail) => mail.match(/reset-password\\?token=([\\w%-]+)/)[1]);
 const signIn = (email, password) => post("/sign-in/email", { email, password });
+const cookies = (response) => response.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
+
+// 假的 Google：在網站啟動前換掉換取憑證的請求，不會連到真的 Google。
+// 授權碼的格式是「信箱前半段:verified」或「信箱前半段:unverified」，決定 Google 回報的信箱與是否已驗證。
+const FAKE_GOOGLE = \`
+const realFetch = globalThis.fetch;
+const part = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
+globalThis.fetch = async (input, init) => {
+  if (!String(input?.url ?? input).startsWith("https://oauth2.googleapis.com/token")) return realFetch(input, init);
+  const [name, state] = new URLSearchParams(String(init.body)).get("code").split(":");
+  const now = Math.floor(Date.now() / 1000);
+  const claims = { iss: "https://accounts.google.com", aud: "test-client", sub: "google-" + name, name,
+    email: name + "@example.com", email_verified: state === "verified", iat: now, exp: now + 3600 };
+  return Response.json({ access_token: "x", token_type: "Bearer", expires_in: 3600, scope: "openid email profile",
+    id_token: part({ alg: "RS256", typ: "JWT" }) + "." + part(claims) + ".x" });
+};\`;
+
+// 走完 Google 登入，回傳最後被導向的網址。
+async function googleSignIn(name, state) {
+  const start = await post("/sign-in/social", { provider: "google", callbackURL: "/dashboard" });
+  const { url } = await start.json();
+  const query = new URLSearchParams({ code: \`\${name}:\${state}\`, state: new URL(url).searchParams.get("state") });
+  const callback = await fetch(\`\${base}/api/auth/callback/google?\${query}\`, {
+    redirect: "manual",
+    headers: { cookie: cookies(start) },
+  });
+  return callback.headers.get("location");
+}
 
 describe("登入流程", () => {
   before(async () => {
@@ -1404,8 +1487,9 @@ describe("登入流程", () => {
         // 清空寄信設定，信件只會印在終端機，不會真的寄出。
         RESEND_API_KEY: "",
         MAILGUN_API_KEY: "",
-        GOOGLE_CLIENT_ID: "",
-        GOOGLE_CLIENT_SECRET: "",
+        GOOGLE_CLIENT_ID: "test-client",
+        GOOGLE_CLIENT_SECRET: "test-secret",
+        NODE_OPTIONS: \`--import data:text/javascript,\${encodeURIComponent(FAKE_GOOGLE)}\`,
       },
     });
     for (const stream of [server.stdout, server.stderr]) stream.on("data", (chunk) => (log += chunk));
@@ -1481,10 +1565,31 @@ describe("登入流程", () => {
     const email = address("victim");
     const tooLong = await post("/sign-up/email", { name: "x".repeat(81), email: address("long"), password: "" });
     assert.equal(tooLong.status, 400);
-    const cookie = (await signIn(email, "owner-pass-2")).headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
+    const cookie = cookies(await signIn(email, "owner-pass-2"));
     await post("/update-user", { name: "x".repeat(5000) }, { cookie });
     const session = await (await fetch(\`\${base}/api/auth/get-session\`, { headers: { cookie } })).json();
     assert.equal(session.user.name.length, 80);
+  });
+
+  it("Google 回報信箱未驗證時，不能先佔用別人的帳號", async () => {
+    const name = \`preempt-\${run}\`;
+    const email = \`\${name}@example.com\`;
+    assert.match(await googleSignIn(name, "unverified"), /\\/sign-in\\?error=/);
+
+    await post("/sign-up/email", { name: "本人", email, password: "" });
+    const token = await until(() => tokens(email)[0], "沒有收到信");
+    assert.equal((await post("/reset-password", { newPassword: "owner-pass-1", token })).status, 200);
+    assert.match(await googleSignIn(name, "unverified"), /\\/sign-in\\?error=/);
+    assert.equal((await signIn(email, "owner-pass-1")).status, 200);
+    // 信箱已驗證的 Google 帳號可以正常登入同一個帳號。
+    assert.match(await googleSignIn(name, "verified"), /\\/dashboard$/);
+  });
+
+  it("修改密碼的 API 已關閉", async () => {
+    const cookie = cookies(await signIn(address("victim"), "owner-pass-2"));
+    const body = { currentPassword: "owner-pass-2", newPassword: "another-pass-3" };
+    assert.equal((await post("/change-password", body, { cookie })).status, 404);
+    assert.equal((await signIn(address("victim"), "owner-pass-2")).status, 200);
   });
 
   it("其他網站不能送出登入請求", async () => {

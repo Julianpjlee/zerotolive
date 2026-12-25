@@ -20,7 +20,8 @@ function siteUrl() {
   const { PAYMENT_SITE_URL, VERCEL_ENV, VERCEL_URL, VERCEL_PROJECT_PRODUCTION_URL } = process.env;
   if (PAYMENT_SITE_URL) return new URL(PAYMENT_SITE_URL).origin;
   const host = VERCEL_ENV === "production" ? VERCEL_PROJECT_PRODUCTION_URL : VERCEL_URL;
-  return host ? "https://" + host : "http://localhost:3000";
+  // 本機：Next.js 會把實際使用的連接埠放在 PORT，3000 被占用而換埠時，返回網址才不會指錯。
+  return host ? "https://" + host : "http://localhost:" + (process.env.PORT || 3000);
 }
 
 const sha256 = (text) => createHash("sha256").update(text).digest("hex").toUpperCase();

@@ -205,6 +205,44 @@ describe("產出內容", () => {
   });
 });
 
+describe("實測後補上的說明", () => {
+  const pick = (...ids) => gen.normalize([...gen.presetSelection(SIMPLE_PRESET), ...ids]);
+  it("Electron 限制打包內容，並在打包後檢查", () => {
+    const text = gen.agentPrompt(pick("electron"));
+    assert.match(text, /"files": \["electron\/\*\*\/\*", "package\.json", "!node_modules\/\*\*"\]/);
+    assert.match(text, /npx asar list/);
+    assert.match(text, /\/dist-electron\//);
+  });
+  it("Capacitor 檢查 Node.js 24，其他組合維持原本的版本", () => {
+    assert.match(gen.agentPrompt(pick("capacitor")), /檢查 Node\.js 為 24 以上/);
+    assert.match(gen.agentPrompt(pick()), /檢查 Node\.js 為 22\.12 以上/);
+  });
+  it("沒有資料庫的組合說明測試怎麼寫，有資料庫的沿用內建測試", () => {
+    assert.match(gen.agentPrompt(pick()), /node --test tests\/\*\.test\.js/);
+    assert.doesNotMatch(gen.agentPrompt(pick("mongodb")), /這個組合沒有內建測試/);
+  });
+  it("沒有資料庫的組合不會出現資料庫規則", () => {
+    assert.doesNotMatch(gen.agentsMd(pick()), /資料庫/);
+    assert.match(gen.agentsMd(pick("mongodb")), /使用自己的資料庫與登入[^]*連線只能在第一次使用時建立/);
+    assert.match(gen.agentsMd(pick("resend")), /連線只能在第一次使用時建立/);
+  });
+  it("付費內容的規則不互相矛盾", () => {
+    const text = gen.agentsMd(pick("mongodb", "better-auth", "ecpay"));
+    assert.doesNotMatch(text, /在權限層新增具名方法，先確認購買紀錄/);
+    assert.match(text, /不得匯入 `lib\/orders\.js`/);
+  });
+  it("選用服務補上缺少的變數與設定", () => {
+    assert.match(gen.envExample(pick("mux")), /MUX_SIGNING_KEY=\n[^]*MUX_PRIVATE_KEY=/);
+    assert.match(gen.envExample(pick("upstash-qstash")), /QSTASH_URL=/);
+    assert.match(gen.agentsMd(pick("cloudfront")), /signableHeaders/);
+    assert.match(gen.deployMd(pick("cloudfront")), /CORS/);
+    for (const id of ["clarity", "posthog", "crisp", "google-analytics"]) {
+      assert.match(gen.agentsMd(pick(id)), /只在正式環境載入，並依當地法規取得訪客同意/, id);
+    }
+    assert.match(gen.deployMd(pick()), /gh repo create[^]*npx vercel[^]*Domains/);
+  });
+});
+
 describe("範本網址", () => {
   it("留空時停用官方按鈕，填入後改用範本", () => {
     const original = SITE.repoUrl;
@@ -214,7 +252,9 @@ describe("範本網址", () => {
       assert.match(gen.installCommands(mvp)[0], /--tailwind/);
 
       SITE.repoUrl = "https://github.com/example/site";
-      assert.match(gen.installCommands(mvp)[0], /--example https:\/\/github\.com\/example\/site\/tree\/main\/template /);
+      assert.ok(gen.installCommands(mvp)[0].includes(` --example https://github.com/example/site/tree/${SITE.templateRef}/template `));
+      // 範本固定在標籤，不直接跟著分支變動。
+      assert.match(SITE.templateRef, /^v\d+\.\d+\.\d+$/);
       assert.equal(gen.installCommands(mvp).length, 2);
       assert.match(gen.installCommands(stripe).at(-1), /^npm install stripe@/);
       assert.match(gen.installCommands(gen.toggle(mvp, "daisyui"))[0], /--tailwind/);

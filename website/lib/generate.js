@@ -7,6 +7,8 @@ import {
   PRESETS,
   RANDOM_SECRET,
   SIMPLE_PRESET,
+  CAPACITOR_NODE_VERSION,
+  NODE_VERSION,
   SITE,
   TEMPLATE_ENV,
   TEMPLATE_TOOLS,
@@ -180,6 +182,14 @@ const toolRules = (tools) =>
     .map((tool) => `### ${tool.name}\n\n${bullets(tool.rules)}`)
     .join("\n\n");
 
+// 只寫進與目前選擇有關的原則，沒有資料庫的組合就不會出現資料庫規則。
+function principles(selection) {
+  const applies = (needs) => (needs === "env" ? selectedTools(selection).some((tool) => tool.env) : selection.has(needs));
+  return TEXT.principles
+    .filter((item) => typeof item === "string" || applies(item.needs))
+    .map((item) => item.text ?? item);
+}
+
 export function agentsMd(selection) {
   const tools = selectedTools(selection);
   if (usesTemplate(selection)) {
@@ -192,7 +202,7 @@ export function agentsMd(selection) {
     "# 專案規範",
     "給 AI 與開發者的規則。使用者的明確要求優先於本文件。",
     `## 技術棧\n\n${bullets(tools.map((tool) => `${tool.category}：${tool.name}`))}`,
-    `## 開發原則\n\n${bullets(TEXT.principles)}`,
+    `## 開發原則\n\n${bullets(principles(selection))}`,
   ];
   if (selection.has("mongodb")) {
     const rules = hasAuth(selection) ? TEXT.dataRules : [...TEXT.dataRules, TEXT.dataRulesWithoutAuth];
@@ -252,14 +262,17 @@ export function deployMd(selection) {
     [
       "第一次部署到 Vercel",
       `官方入口：https://vercel.com/new\n\n${steps([
-        "用 `git commit` 提交後，把專案推到自己的 GitHub 私人 Repo。",
-        "在 Vercel 匯入這個 Repo。",
+        "用 `git commit` 提交後，把專案推到自己的 GitHub 私人 Repo。由 AI 執行時，取得同意後使用 `gh repo create 專案名稱 --private --source=. --push`。",
+        "在 Vercel 匯入這個 Repo。由 AI 執行時，取得同意後使用 `npx vercel` 建立專案並部署，再用 `npx vercel git connect` 連結 GitHub，之後推送才會自動部署。",
         hasEnv &&
-          "在 Environment Variables 填入目前拿得到的變數。密鑰類型選 **Secret**，`NEXT_PUBLIC_` 開頭的選 **Config**。",
+          "在 Environment Variables 填入目前拿得到的變數。密鑰類型選 **Secret**，`NEXT_PUBLIC_` 開頭的選 **Config**。密鑰由使用者自己填，不要貼進 AI 對話。",
+        hasEnv &&
+          "資料庫、登入與金流的變數只勾選 Production。預覽版需要這些功能時，另外建立測試用的資料庫與金鑰，不要和正式環境共用。",
         hasAuth(selection) && `登入密鑰請重新產生一組，不要沿用本機的：\`${RANDOM_SECRET}\``,
         selection.has("better-auth") && "`BETTER_AUTH_URL` 請留空，系統會自動使用正式網址。",
         selection.has("nextauth") && "不要新增 `NEXTAUTH_URL`，系統會自動使用正式網址；填入空白值會讓建置失敗或登入頁出錯。",
         "按下 Deploy。第一次部署就是正式環境，之後推送其他分支才會產生預覽版。",
+        "正式網址以 Vercel 專案 Settings 的 Domains 顯示的為準（`npx vercel inspect 部署網址` 的 Aliases 也看得到）。專案名稱已被別人使用時，網址會多一段字尾，不要自己猜。",
       ])}`,
     ],
     ...later.map(section),
@@ -326,9 +339,10 @@ const paymentStep = (selection) =>
 
 function agentSteps(selection) {
   const { agentSteps: steps } = TEXT;
+  const prepare = steps.prepare(selection.has("capacitor") ? CAPACITOR_NODE_VERSION : NODE_VERSION);
   if (usesTemplate(selection)) {
     return [
-      steps.prepare,
+      prepare,
       steps.install,
       selection.has("stitch-skill") && steps.stitchFiles,
       steps.template,
@@ -353,7 +367,7 @@ function agentSteps(selection) {
     betterAuth && hasEmail(selection) && '`"test:auth": "node --test tests/auth.e2e.js"`',
   ].filter(Boolean);
   return [
-    steps.prepare,
+    prepare,
     steps.install,
     selection.has("stitch-skill") && steps.stitchFiles,
     steps.base,
@@ -365,6 +379,7 @@ function agentSteps(selection) {
     selection.has("nextauth") && steps.nextAuth,
     hasAuth(selection) && steps.dashboard,
     scripts.length > 0 && steps.tests(scripts.join("、")),
+    !selection.has("mongodb") && steps.plainTests,
     steps.files,
     selectedTools(selection).some((tool) => tool.env) && steps.secrets,
     hasAuth(selection) && steps.authSecret,

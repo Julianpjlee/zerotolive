@@ -163,19 +163,37 @@ function assertGuarded(Model) {
 
 const hasField = (Model, field) => Object.hasOwn(Model.schema.paths, field);
 
+// 公開讀取時，不回傳的欄位（ownerId 與 select: false）也不能拿來篩選或排序，否則可以一次一次猜出內容。
+const isHidden = (Model, field, projection) =>
+  Boolean(projection) && (projection[field] === 0 || Model.schema.path(field).options.select === false);
+
 // 查詢條件只能使用 model 裡有的欄位，打錯字時會拋錯，不會變成沒有條件。
-function filterFields(Model, filter) {
+function filterFields(Model, filter, projection) {
   const fields = plainFields(filter);
   for (const field of Object.keys(fields)) {
     if (!hasField(Model, field)) throw new GuardError(`沒有這個欄位：${field}`);
+    if (isHidden(Model, field, projection)) throw new GuardError(`不可用 ${field} 篩選`);
   }
   return fields;
+}
+
+// 連線並等索引建好。全新的資料庫若沒等，同時寫入的重複資料會讓 unique 索引建不起來，之後也不會再擋重複。
+async function ready(Model) {
+  await connectDb();
+  try {
+    await Model.init();
+  } catch (cause) {
+    Model.$init = undefined; // 清掉失敗的結果，修好資料後下次會重試。
+    const error = new GuardError(`${Model.modelName} 的索引建立失敗。多半是 unique 欄位已有重複資料，請先清除重複的資料`);
+    error.cause = cause;
+    throw error;
+  }
 }
 
 function sortFields(Model, sort, projection) {
   const fields = {};
   for (const [field, direction] of Object.entries(sort)) {
-    if (!hasField(Model, field) || projection?.[field] === 0) throw new GuardError(`不可用 ${field} 排序`);
+    if (!hasField(Model, field) || isHidden(Model, field, projection)) throw new GuardError(`不可用 ${field} 排序`);
     if (direction !== 1 && direction !== -1) throw new GuardError("排序方向只能是 1 或 -1");
     fields[field] = direction;
   }
@@ -191,12 +209,12 @@ const idFilter = (id) => {
 // guard 與 publicReader 共用的讀取方法；scope 永遠最後合併，不會被外部條件覆蓋。
 function reader(Model, scope, projection) {
   const run = async (operation) => {
-    await connectDb();
+    await ready(Model);
     return scopeStorage.run(scope, operation);
   };
 
   const fetchPage = async ({ filter, sort = { createdAt: -1 }, limit = 50, page = 1 } = {}) => {
-    const where = { ...filterFields(Model, filter), ...scope };
+    const where = { ...filterFields(Model, filter, projection), ...scope };
     const order = sortFields(Model, sort, projection);
     const size = Math.min(Math.max(Math.trunc(Number(limit)) || 50, 1), 100);
     const index = Math.max(Math.trunc(Number(page)) || 1, 1);
@@ -227,7 +245,7 @@ function reader(Model, scope, projection) {
         return byId ? run(() => Model.findOne({ ...byId, ...scope }, projection).lean().exec()) : null;
       },
       count: async (filter) => {
-        const where = { ...filterFields(Model, filter), ...scope };
+        const where = { ...filterFields(Model, filter, projection), ...scope };
         return run(() => Model.countDocuments(where).exec());
       },
     },
@@ -310,7 +328,7 @@ export async function updateVerified(Model, match, data) {
       throw new GuardError(`不可修改 ${field}`);
     }
   }
-  await connectDb();
+  await ready(Model);
   const result = await scopeStorage.run(scope, () => Model.updateOne(scope, { $set }, { runValidators: true }).exec());
   return result.matchedCount === 1;
 }
