@@ -1,7 +1,16 @@
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import mongoose from "mongoose";
-import { defineModel, guard, GuardError, publicReader, updateVerified } from "../lib/db/guard.js";
+import {
+  defineModel,
+  guard,
+  GuardError,
+  isOwner,
+  ownerInbox,
+  publicReader,
+  publicWriter,
+  updateVerified,
+} from "../lib/db/guard.js";
 
 // 測試專用的 model，與網站的業務資料無關；換掉 lib/db/models/ 的範例不會影響這裡。
 let peek = null;
@@ -33,6 +42,19 @@ const Ticket = defineModel(
   { verifiedKey: "code" },
 );
 
+const Booking = defineModel(
+  "GuardTestBooking",
+  {
+    name: { type: String, required: true, maxlength: 40 },
+    slot: { type: String, required: true, maxlength: 20, unique: true },
+    people: { type: Number, min: 1, max: 10 },
+    status: { type: String, enum: ["new", "confirmed"], default: "new" },
+    shown: { type: Boolean, default: false },
+  },
+  { publicWrite: { fields: ["name", "slot", "people"], perSenderPerHour: 2, perHour: 4, total: 5 }, publicWhen: { shown: true } },
+);
+
+const owner = { user: { id: "owner", email: "Boss@Example.com", emailVerified: true } };
 const alice = { user: { id: "alice" } };
 const bob = { user: { id: "bob" } };
 const databaseUri = process.env.TEST_MONGODB_URI;
@@ -148,6 +170,79 @@ describe("第三方通知的更新入口（不需要資料庫）", () => {
     for (const data of [{ ownerId: "bob" }, { $set: { ownerId: "bob" } }, { status: { $ne: 1 } }, { code: "b" }, { price: 1 }, { nest: null }]) {
       await assert.rejects(updateVerified(Ticket, { code: "a" }, data), GuardError);
     }
+  });
+});
+
+describe("訪客新增與站長信箱（不需要資料庫）", () => {
+  const text = { type: String, maxlength: 10 };
+  it("publicWrite 的設定不完整或太寬鬆時不能建立 model", () => {
+    const bad = [
+      [{ a: text }, {}],
+      [{ a: text }, { fields: [] }],
+      [{ a: text }, { fields: ["missing"] }],
+      [{ a: text }, { fields: ["ownerId"] }],
+      [{ a: String }, { fields: ["a"] }],
+      [{ a: { type: String, maxlength: 999999 } }, { fields: ["a"] }],
+      [{ a: [String] }, { fields: ["a"] }],
+      [{ a: { type: mongoose.Schema.Types.Mixed } }, { fields: ["a"] }],
+      [{ a: text, senderKey: text }, { fields: ["a"] }],
+      [{ a: text }, { fields: ["a"], total: 0 }],
+      [{ a: text }, { fields: ["a"], perHour: 1.5 }],
+      [{ a: text }, { fields: ["a"], typo: 1 }],
+    ];
+    for (const [definition, publicWrite] of bad) {
+      assert.throws(() => defineModel("GuardTestBadWrite", definition, { publicWrite }), GuardError);
+    }
+    assert.throws(
+      () => defineModel("GuardTestSelfPublish", { a: text, shown: Boolean }, { publicWrite: { fields: ["a", "shown"] }, publicWhen: { shown: true } }),
+      GuardError,
+    );
+  });
+
+  it("沒有設定 publicWrite 或沒有 sender 時不能使用", () => {
+    assert.throws(() => publicWriter(Item, { sender: "1.2.3.4" }), GuardError);
+    assert.throws(() => publicWriter(Booking), GuardError);
+    assert.throws(() => publicWriter(Booking, { sender: "" }), GuardError);
+    assert.throws(() => ownerInbox(Item, owner), GuardError);
+  });
+
+  it("訪客只能填清單裡的欄位，也不能使用查詢運算子", async () => {
+    const writer = publicWriter(Booking, { sender: "1.2.3.4" });
+    for (const data of [
+      { name: "a", slot: "s", status: "confirmed" },
+      { name: "a", slot: "s", shown: true },
+      { name: "a", slot: "s", ownerId: "alice" },
+      { name: "a", slot: "s", senderKey: "x" },
+      { name: "a", slot: "s", hourBucket: 1 },
+      { name: { $ne: null }, slot: "s" },
+      { name: ["a"], slot: "s" },
+      { $set: { name: "a" } },
+    ]) {
+      await assert.rejects(writer.create(data), GuardError);
+    }
+  });
+
+  it("訪客的寫入入口沒有讀取、修改或刪除的方法", () => {
+    assert.deepEqual(Object.keys(publicWriter(Booking, { sender: "1.2.3.4" })), ["create"]);
+  });
+
+  it("只有信箱已驗證、且列在 OWNER_EMAILS 的人是站長", () => {
+    const before = process.env.OWNER_EMAILS;
+    delete process.env.OWNER_EMAILS;
+    assert.equal(isOwner(owner), false);
+    process.env.OWNER_EMAILS = " boss@example.com , second@example.com,";
+    assert.equal(isOwner(owner), true);
+    assert.equal(isOwner({ user: { ...owner.user, emailVerified: false } }), false);
+    assert.equal(isOwner({ user: { id: "x", email: "boss@example.com" } }), false);
+    assert.equal(isOwner({ user: { ...owner.user, email: "other@example.com" } }), false);
+    assert.equal(isOwner({ user: { ...owner.user, email: "" } }), false);
+    assert.equal(isOwner({ user: { ...owner.user, email: { $ne: null } } }), false);
+    assert.equal(isOwner(null), false);
+    assert.throws(() => ownerInbox(Booking, alice), GuardError);
+    assert.throws(() => ownerInbox(Booking, { user: { ...owner.user, emailVerified: false } }), GuardError);
+    assert.throws(() => guard(Booking, { user: { id: "public:inbox" } }), GuardError);
+    if (before === undefined) delete process.env.OWNER_EMAILS;
+    else process.env.OWNER_EMAILS = before;
   });
 });
 
@@ -294,6 +389,67 @@ describe("資料隔離（需要 TEST_MONGODB_URI）", { skip: !databaseUri }, ()
     await assert.rejects(guard(Strict, alice).count(), /索引建立失敗：unique 欄位已有重複的資料/);
     await assert.rejects(guard(Strict, alice).create({ code: "other" }), GuardError);
     await mongoose.connection.dropCollection(Strict.collection.name);
+  });
+
+  it("訪客可以新增，但只有站長讀得到，而且有數量上限", async () => {
+    process.env.OWNER_EMAILS = "boss@example.com";
+    const inbox = ownerInbox(Booking, owner);
+    for (const item of await inbox.list()) await inbox.remove(item._id);
+
+    const visitor = publicWriter(Booking, { sender: "1.1.1.1" });
+    assert.deepEqual(await visitor.create({ name: "小明", slot: "10:00", people: 2 }), { ok: true });
+    assert.deepEqual(await visitor.create({ name: "小華", slot: "10:00" }), { ok: false, reason: "duplicate" });
+    assert.deepEqual(await visitor.create({ name: "x".repeat(41), slot: "11:00" }), { ok: false, reason: "invalid" });
+    assert.deepEqual(await visitor.create({ slot: "11:00" }), { ok: false, reason: "invalid" });
+    assert.deepEqual(await visitor.create({ name: "小華", slot: "11:00", people: 99 }), { ok: false, reason: "invalid" });
+    assert.deepEqual(await visitor.create({ name: "小華", slot: "11:00" }), { ok: true });
+    // 同一來源每小時 2 筆。
+    assert.deepEqual(await visitor.create({ name: "小華", slot: "12:00" }), { ok: false, reason: "sender" });
+
+    // 其他會員與公開讀取都看不到；站長看得到，但看不到內部欄位。
+    assert.equal(await guard(Booking, alice).count(), 0);
+    assert.equal(await publicReader(Booking).count(), 0);
+    const items = await inbox.list({ sort: { slot: 1 } });
+    assert.deepEqual(items.map((item) => [item.name, item.slot, item.status]), [["小明", "10:00", "new"], ["小華", "11:00", "new"]]);
+    for (const hidden of ["ownerId", "senderKey", "hourBucket"]) {
+      assert.ok(!(hidden in items[0]));
+      await assert.rejects(inbox.list({ filter: { [hidden]: "x" } }), GuardError);
+    }
+    await assert.rejects(inbox.update(items[0]._id, { senderKey: "x" }), GuardError);
+    await assert.rejects(inbox.update(items[0]._id, { ownerId: "alice" }), GuardError);
+
+    // 站長確認並公開後，公開讀取才看得到，而且沒有內部欄位。
+    const updated = await inbox.update(items[0]._id, { status: "confirmed", shown: true });
+    assert.equal(updated.status, "confirmed");
+    assert.ok(!("senderKey" in updated) && !("ownerId" in updated));
+    const shown = await publicReader(Booking).list();
+    assert.equal(shown.length, 1);
+    assert.ok(!("senderKey" in shown[0]) && !("hourBucket" in shown[0]) && !("ownerId" in shown[0]));
+    await assert.rejects(publicReader(Booking).list({ filter: { senderKey: "x" } }), GuardError);
+
+    // 會員拿訪客資料的 id 也讀不到、改不到、刪不掉。
+    const id = String(items[0]._id);
+    assert.equal(await guard(Booking, alice).get(id), null);
+    assert.equal(await guard(Booking, alice).update(id, { name: "改掉" }), null);
+    assert.equal(await guard(Booking, alice).remove(id), false);
+
+    // 全站每小時 4 筆：換來源也一樣；被擋下的那一筆不會留在資料庫。
+    assert.deepEqual(await publicWriter(Booking, { sender: "2.2.2.2" }).create({ name: "a", slot: "13:00" }), { ok: true });
+    assert.deepEqual(await publicWriter(Booking, { sender: "3.3.3.3" }).create({ name: "b", slot: "14:00" }), { ok: true });
+    assert.deepEqual(await publicWriter(Booking, { sender: "4.4.4.4" }).create({ name: "c", slot: "15:00" }), { ok: false, reason: "busy" });
+    assert.equal(await inbox.count(), 4);
+
+    // 同時送出很多筆，留下的也不會超過上限。
+    await inbox.remove(items[1]._id);
+    const results = await Promise.all(
+      Array.from({ length: 8 }, (_, index) => publicWriter(Booking, { sender: `9.9.9.${index}` }).create({ name: "搶", slot: `race-${index}` })),
+    );
+    assert.ok(results.filter((result) => result.ok).length <= 1);
+    assert.ok((await inbox.count()) <= 4);
+
+    assert.equal(await inbox.remove(id), true);
+    for (const item of await inbox.list()) await inbox.remove(item._id);
+    delete process.env.OWNER_EMAILS;
   });
 
   it("無效 id 不會拋錯", async () => {

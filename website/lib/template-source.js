@@ -82,6 +82,7 @@ export function databaseOptions(uri) {
 }
 `,
   "lib/db/guard.js": `import { AsyncLocalStorage } from "node:async_hooks";
+import { createHash } from "node:crypto";
 import mongoose from "mongoose";
 import { connectDb } from "./connect.js";
 
@@ -92,6 +93,8 @@ import { connectDb } from "./connect.js";
  * 2. guard(Model, session) 會自動把每次讀寫限制在登入者自己的資料。
  * 3. publicReader(Model) 只能讀取符合公開條件的資料，條件寫在 defineModel() 的 publicWhen。
  * 4. updateVerified(Model) 給驗證過簽章的第三方通知更新單筆資料，要先在 defineModel() 設定 verifiedKey。
+ * 5. publicWriter(Model) 讓未登入的訪客新增一筆（預約、留言、聯絡表單），不能讀、改、刪，而且有數量上限；
+ *    要先在 defineModel() 設定 publicWrite。這些資料只有站長能用 ownerInbox(Model, session) 讀取。
  *
  * 執行中的操作會記住自己的範圍；查詢條件沒有包含這個範圍時，一樣會被擋下。
  *
@@ -102,7 +105,15 @@ import { connectDb } from "./connect.js";
 const scopeStorage = (globalThis.__guardScope ??= new AsyncLocalStorage());
 const PUBLIC_WHEN = Symbol.for("guard.publicWhen");
 const VERIFIED_KEY = Symbol.for("guard.verifiedKey");
+const PUBLIC_WRITE = Symbol.for("guard.publicWrite");
 const GUARDED = Symbol.for("guard.guarded");
+// 訪客送出的資料沒有登入者，統一掛在這個固定的擁有者底下。它不是合法的會員 id。
+const PUBLIC_OWNER = "public:inbox";
+// 權限層自己填的欄位：寄件來源的雜湊與小時編號，用來限制數量。不會回傳，也不能由外部指定。
+const INTERNAL_FIELDS = ["senderKey", "hourBucket"];
+const HOUR_MS = 3_600_000;
+const PUBLIC_WRITE_DEFAULTS = { perSenderPerHour: 5, perHour: 100, total: 5000 };
+const PUBLIC_TEXT_MAX = 5000;
 const INDEX_RETRY = Symbol.for("guard.indexRetry");
 
 const FILTER_HOOKS = [
@@ -179,17 +190,57 @@ function lock(target, names, check) {
   }
 }
 
+// 檢查 publicWrite 的設定。訪客只能填清單裡的欄位，而且每一欄都要有明確的大小上限。
+function publicWriteRules(definition, { fields, ...limits }, publicWhen) {
+  if (!Array.isArray(fields) || fields.length === 0) throw new GuardError("publicWrite 必須列出訪客可以填的欄位（fields）");
+  for (const field of fields) {
+    const spec = definition[field];
+    const type = spec?.type ?? spec;
+    if (INTERNAL_FIELDS.includes(field) || field === "ownerId" || !spec) {
+      throw new GuardError(\`publicWrite 的欄位不存在或不可使用：\${field}\`);
+    }
+    if (type === String) {
+      if (!(spec.maxlength >= 1 && spec.maxlength <= PUBLIC_TEXT_MAX)) {
+        throw new GuardError(\`訪客可填的文字欄位 \${field} 必須設定 maxlength（最多 \${PUBLIC_TEXT_MAX}）\`);
+      }
+    } else if (![Number, Boolean, Date].includes(type)) {
+      throw new GuardError(\`訪客可填的欄位 \${field} 只能是文字、數字、布林或日期\`);
+    }
+    // 訪客不能自己把資料變成公開：決定公開與否的欄位要由站長修改。
+    if (publicWhen && Object.hasOwn(publicWhen, field)) throw new GuardError(\`\${field} 決定資料是否公開，不能讓訪客填\`);
+  }
+  for (const key of INTERNAL_FIELDS) {
+    if (Object.hasOwn(definition, key)) throw new GuardError(\`\${key} 是權限層保留的欄位名稱\`);
+  }
+  const rules = { fields: [...fields] };
+  for (const [key, fallback] of Object.entries(PUBLIC_WRITE_DEFAULTS)) {
+    const value = limits[key] ?? fallback;
+    if (!Number.isInteger(value) || value < 1 || value > 100_000) throw new GuardError(\`publicWrite 的 \${key} 必須是 1 到 100000 的整數\`);
+    rules[key] = value;
+  }
+  const unknown = Object.keys(limits).filter((key) => !Object.hasOwn(PUBLIC_WRITE_DEFAULTS, key));
+  if (unknown.length > 0) throw new GuardError(\`publicWrite 沒有這個設定：\${unknown.join("、")}\`);
+  return rules;
+}
+
 /**
+ * publicWrite：選填，例如 { fields: ["name", "phone"] }。設定後才能用 publicWriter() 讓訪客新增資料。
+ *   可另外調整上限：perSenderPerHour（同一來源每小時，預設 5）、perHour（全站每小時，預設 100）、total（總筆數，預設 5000）。
  * publicWhen：選填，例如 { published: true }。設定後才能用 publicReader() 公開讀取符合條件的資料。
  * verifiedKey：選填，例如 "orderNo"。值不重複的欄位，設定後才能用 updateVerified() 更新。
  */
-export function defineModel(name, definition, { publicWhen, verifiedKey } = {}) {
+export function defineModel(name, definition, { publicWhen, verifiedKey, publicWrite } = {}) {
   if (verifiedKey && !definition[verifiedKey]?.unique) throw new GuardError(\`\${verifiedKey} 必須設定 unique: true\`);
+  const writeRules = publicWrite && publicWriteRules(definition, publicWrite, publicWhen);
   if (mongoose.models[name] && process.env.NODE_ENV === "production") return mongoose.models[name];
 
   const schema = new mongoose.Schema(
     {
       ...definition,
+      ...(writeRules && {
+        senderKey: { type: String, select: false, immutable: true },
+        hourBucket: { type: Number, select: false, immutable: true },
+      }),
       ownerId: { type: String, required: true, immutable: true, index: true },
     },
     { timestamps: true, strict: "throw", strictQuery: "throw" },
@@ -211,6 +262,7 @@ export function defineModel(name, definition, { publicWhen, verifiedKey } = {}) 
   Model[GUARDED] = true;
   Model[PUBLIC_WHEN] = publicWhen;
   Model[VERIFIED_KEY] = verifiedKey;
+  Model[PUBLIC_WRITE] = writeRules;
   lock(Model, BLOCKED_STATICS, () => {
     throw directAccess();
   });
@@ -232,7 +284,7 @@ function plainFields(input, { allowArray = false } = {}) {
   const output = {};
   for (const [key, value] of Object.entries(input ?? {})) {
     if (key.startsWith("$") || key.includes(".")) throw new GuardError(\`不允許的欄位：\${key}\`);
-    if (key === "ownerId" || key === "_id") throw new GuardError(\`不可指定 \${key}\`);
+    if (key === "ownerId" || key === "_id" || INTERNAL_FIELDS.includes(key)) throw new GuardError(\`不可指定 \${key}\`);
     if (!isPlain(value) && !(allowArray && Array.isArray(value) && value.every(isPlain))) {
       throw new GuardError(\`欄位 \${key} 只接受單純的值\`);
     }
@@ -361,7 +413,7 @@ function reader(Model, scope, projection) {
 export function guard(Model, session) {
   assertGuarded(Model);
   const ownerId = session?.user?.id;
-  if (typeof ownerId !== "string" || !ownerId) throw new GuardError("尚未登入");
+  if (typeof ownerId !== "string" || !ownerId || ownerId === PUBLIC_OWNER) throw new GuardError("尚未登入");
 
   const scope = { ownerId };
   const { run, methods } = reader(Model, scope);
@@ -437,11 +489,131 @@ export async function updateVerified(Model, match, data) {
   const result = await scopeStorage.run(scope, () => Model.updateOne(scope, { $set }, { runValidators: true }).exec());
   return result.matchedCount === 1;
 }
+
+// 站長的信箱寫在環境變數 OWNER_EMAILS（多個用逗號分開）。沒有設定時，沒有人是站長。
+// 信箱必須已經驗證，否則別人可以用站長的信箱註冊一個還沒驗證的帳號來冒充。
+export function isOwner(session) {
+  const email = session?.user?.email;
+  if (typeof email !== "string" || session.user.emailVerified !== true) return false;
+  const owners = (process.env.OWNER_EMAILS ?? "")
+    .split(",")
+    .map((value) => value.trim().toLowerCase())
+    .filter(Boolean);
+  return owners.includes(email.trim().toLowerCase());
+}
+
+/**
+ * 讓未登入的訪客新增一筆資料，例如預約、留言、聯絡表單。只能新增，不能讀取、修改或刪除。
+ * sender 是分辨來源用的字串，請傳入 lib/sender.js 的 senderAddress()。
+ *
+ * create() 回傳 { ok: true }，或 { ok: false, reason }：
+ *   "invalid"   內容不符合欄位規則（必填、長度、格式）
+ *   "duplicate" unique 欄位的值已經有人用了（例如同一個時段）
+ *   "sender"    同一來源這個小時送太多次
+ *   "busy"      全站這個小時收到太多筆
+ *   "full"      總筆數已滿，站長要先刪除舊資料
+ *
+ * 上限擋得住把資料庫塞滿，但擋不住有人換很多來源把每小時的名額用完，這時其他訪客要等下一個小時。
+ */
+export function publicWriter(Model, { sender } = {}) {
+  assertGuarded(Model);
+  const rules = Model[PUBLIC_WRITE];
+  if (!rules) throw new GuardError("這個 model 沒有設定 publicWrite，不能讓訪客新增");
+  if (typeof sender !== "string" || !sender) throw new GuardError("publicWriter() 需要 sender");
+
+  const scope = { ownerId: PUBLIC_OWNER };
+  return {
+    create: async (data) => {
+      const fields = plainFields(data);
+      for (const key of Object.keys(fields)) {
+        if (!rules.fields.includes(key)) throw new GuardError(\`訪客不可填寫欄位：\${key}\`);
+      }
+      const hourBucket = Math.floor(Date.now() / HOUR_MS);
+      // 加上小時編號再雜湊：只用來數同一個小時內的次數，不保存原始位址。
+      const senderKey = createHash("sha256").update(\`\${Model.modelName}|\${hourBucket}|\${sender}\`).digest("hex").slice(0, 32);
+
+      await ready(Model);
+      return scopeStorage.run(scope, async () => {
+        let created;
+        try {
+          created = await new Model({ ...fields, senderKey, hourBucket, ...scope }).save();
+        } catch (error) {
+          if (error?.code === 11000) return { ok: false, reason: "duplicate" };
+          if (error?.name === "ValidationError") return { ok: false, reason: "invalid" };
+          throw error;
+        }
+        // 先新增再檢查，同時送出很多次也擋得住。
+        const over = async (filter, max) => (await Model.countDocuments({ ...filter, ...scope }).exec()) > max;
+        const reason =
+          ((await over({ hourBucket, senderKey }, rules.perSenderPerHour)) && "sender") ||
+          ((await over({ hourBucket }, rules.perHour)) && "busy") ||
+          ((await over({}, rules.total)) && "full");
+        if (!reason) return { ok: true };
+        await Model.deleteOne({ _id: created._id, ...scope }).exec();
+        return { ok: false, reason };
+      });
+    },
+  };
+}
+
+// 給站長讀取、處理訪客送出的資料。不是站長會拋錯，頁面請先用 isOwner(session) 判斷。
+export function ownerInbox(Model, session) {
+  assertGuarded(Model);
+  if (!Model[PUBLIC_WRITE]) throw new GuardError("這個 model 沒有設定 publicWrite");
+  if (!isOwner(session)) throw new GuardError("只有站長可以讀取訪客送出的資料");
+
+  const scope = { ownerId: PUBLIC_OWNER };
+  const { run, methods } = reader(Model, scope, { ownerId: 0, senderKey: 0, hourBucket: 0 });
+  return {
+    ...methods,
+    update: async (id, data) => {
+      const byId = idFilter(id);
+      const $set = plainFields(data);
+      if (!byId) return null;
+      return run(() =>
+        Model.findOneAndUpdate(
+          { ...byId, ...scope },
+          { $set },
+          { returnDocument: "after", runValidators: true, projection: { ownerId: 0, senderKey: 0, hourBucket: 0 } },
+        )
+          .lean()
+          .exec(),
+      );
+    },
+    remove: async (id) => {
+      const byId = idFilter(id);
+      if (!byId) return false;
+      const result = await run(() => Model.deleteOne({ ...byId, ...scope }).exec());
+      return result.deletedCount === 1;
+    },
+  };
+}
+`,
+  "lib/sender.js": `import "server-only";
+import { headers } from "next/headers";
+
+// 訪客的來源位址，給 publicWriter() 限制同一來源的送出次數。
+// Vercel 會覆寫 x-vercel-forwarded-for，訪客無法偽造。自行架站時，請讓反向代理覆寫 x-forwarded-for。
+// 讀不到時回傳固定字串，所有讀不到來源的訪客會共用同一份名額。
+export async function senderAddress() {
+  const requestHeaders = await headers();
+  const value = requestHeaders.get(process.env.VERCEL ? "x-vercel-forwarded-for" : "x-forwarded-for");
+  return (value ?? "").split(",")[0].trim().slice(0, 64) || "unknown";
+}
 `,
   "tests/guard.test.js": `import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import mongoose from "mongoose";
-import { defineModel, guard, GuardError, publicReader, updateVerified } from "../lib/db/guard.js";
+import {
+  defineModel,
+  guard,
+  GuardError,
+  isOwner,
+  ownerInbox,
+  publicReader,
+  publicWriter,
+  updateVerified,
+} from "../lib/db/guard.js";
 
 // 測試專用的 model，與網站的業務資料無關；換掉 lib/db/models/ 的範例不會影響這裡。
 let peek = null;
@@ -473,6 +645,19 @@ const Ticket = defineModel(
   { verifiedKey: "code" },
 );
 
+const Booking = defineModel(
+  "GuardTestBooking",
+  {
+    name: { type: String, required: true, maxlength: 40 },
+    slot: { type: String, required: true, maxlength: 20, unique: true },
+    people: { type: Number, min: 1, max: 10 },
+    status: { type: String, enum: ["new", "confirmed"], default: "new" },
+    shown: { type: Boolean, default: false },
+  },
+  { publicWrite: { fields: ["name", "slot", "people"], perSenderPerHour: 2, perHour: 4, total: 5 }, publicWhen: { shown: true } },
+);
+
+const owner = { user: { id: "owner", email: "Boss@Example.com", emailVerified: true } };
 const alice = { user: { id: "alice" } };
 const bob = { user: { id: "bob" } };
 const databaseUri = process.env.TEST_MONGODB_URI;
@@ -588,6 +773,79 @@ describe("第三方通知的更新入口（不需要資料庫）", () => {
     for (const data of [{ ownerId: "bob" }, { $set: { ownerId: "bob" } }, { status: { $ne: 1 } }, { code: "b" }, { price: 1 }, { nest: null }]) {
       await assert.rejects(updateVerified(Ticket, { code: "a" }, data), GuardError);
     }
+  });
+});
+
+describe("訪客新增與站長信箱（不需要資料庫）", () => {
+  const text = { type: String, maxlength: 10 };
+  it("publicWrite 的設定不完整或太寬鬆時不能建立 model", () => {
+    const bad = [
+      [{ a: text }, {}],
+      [{ a: text }, { fields: [] }],
+      [{ a: text }, { fields: ["missing"] }],
+      [{ a: text }, { fields: ["ownerId"] }],
+      [{ a: String }, { fields: ["a"] }],
+      [{ a: { type: String, maxlength: 999999 } }, { fields: ["a"] }],
+      [{ a: [String] }, { fields: ["a"] }],
+      [{ a: { type: mongoose.Schema.Types.Mixed } }, { fields: ["a"] }],
+      [{ a: text, senderKey: text }, { fields: ["a"] }],
+      [{ a: text }, { fields: ["a"], total: 0 }],
+      [{ a: text }, { fields: ["a"], perHour: 1.5 }],
+      [{ a: text }, { fields: ["a"], typo: 1 }],
+    ];
+    for (const [definition, publicWrite] of bad) {
+      assert.throws(() => defineModel("GuardTestBadWrite", definition, { publicWrite }), GuardError);
+    }
+    assert.throws(
+      () => defineModel("GuardTestSelfPublish", { a: text, shown: Boolean }, { publicWrite: { fields: ["a", "shown"] }, publicWhen: { shown: true } }),
+      GuardError,
+    );
+  });
+
+  it("沒有設定 publicWrite 或沒有 sender 時不能使用", () => {
+    assert.throws(() => publicWriter(Item, { sender: "1.2.3.4" }), GuardError);
+    assert.throws(() => publicWriter(Booking), GuardError);
+    assert.throws(() => publicWriter(Booking, { sender: "" }), GuardError);
+    assert.throws(() => ownerInbox(Item, owner), GuardError);
+  });
+
+  it("訪客只能填清單裡的欄位，也不能使用查詢運算子", async () => {
+    const writer = publicWriter(Booking, { sender: "1.2.3.4" });
+    for (const data of [
+      { name: "a", slot: "s", status: "confirmed" },
+      { name: "a", slot: "s", shown: true },
+      { name: "a", slot: "s", ownerId: "alice" },
+      { name: "a", slot: "s", senderKey: "x" },
+      { name: "a", slot: "s", hourBucket: 1 },
+      { name: { $ne: null }, slot: "s" },
+      { name: ["a"], slot: "s" },
+      { $set: { name: "a" } },
+    ]) {
+      await assert.rejects(writer.create(data), GuardError);
+    }
+  });
+
+  it("訪客的寫入入口沒有讀取、修改或刪除的方法", () => {
+    assert.deepEqual(Object.keys(publicWriter(Booking, { sender: "1.2.3.4" })), ["create"]);
+  });
+
+  it("只有信箱已驗證、且列在 OWNER_EMAILS 的人是站長", () => {
+    const before = process.env.OWNER_EMAILS;
+    delete process.env.OWNER_EMAILS;
+    assert.equal(isOwner(owner), false);
+    process.env.OWNER_EMAILS = " boss@example.com , second@example.com,";
+    assert.equal(isOwner(owner), true);
+    assert.equal(isOwner({ user: { ...owner.user, emailVerified: false } }), false);
+    assert.equal(isOwner({ user: { id: "x", email: "boss@example.com" } }), false);
+    assert.equal(isOwner({ user: { ...owner.user, email: "other@example.com" } }), false);
+    assert.equal(isOwner({ user: { ...owner.user, email: "" } }), false);
+    assert.equal(isOwner({ user: { ...owner.user, email: { $ne: null } } }), false);
+    assert.equal(isOwner(null), false);
+    assert.throws(() => ownerInbox(Booking, alice), GuardError);
+    assert.throws(() => ownerInbox(Booking, { user: { ...owner.user, emailVerified: false } }), GuardError);
+    assert.throws(() => guard(Booking, { user: { id: "public:inbox" } }), GuardError);
+    if (before === undefined) delete process.env.OWNER_EMAILS;
+    else process.env.OWNER_EMAILS = before;
   });
 });
 
@@ -734,6 +992,67 @@ describe("資料隔離（需要 TEST_MONGODB_URI）", { skip: !databaseUri }, ()
     await assert.rejects(guard(Strict, alice).count(), /索引建立失敗：unique 欄位已有重複的資料/);
     await assert.rejects(guard(Strict, alice).create({ code: "other" }), GuardError);
     await mongoose.connection.dropCollection(Strict.collection.name);
+  });
+
+  it("訪客可以新增，但只有站長讀得到，而且有數量上限", async () => {
+    process.env.OWNER_EMAILS = "boss@example.com";
+    const inbox = ownerInbox(Booking, owner);
+    for (const item of await inbox.list()) await inbox.remove(item._id);
+
+    const visitor = publicWriter(Booking, { sender: "1.1.1.1" });
+    assert.deepEqual(await visitor.create({ name: "小明", slot: "10:00", people: 2 }), { ok: true });
+    assert.deepEqual(await visitor.create({ name: "小華", slot: "10:00" }), { ok: false, reason: "duplicate" });
+    assert.deepEqual(await visitor.create({ name: "x".repeat(41), slot: "11:00" }), { ok: false, reason: "invalid" });
+    assert.deepEqual(await visitor.create({ slot: "11:00" }), { ok: false, reason: "invalid" });
+    assert.deepEqual(await visitor.create({ name: "小華", slot: "11:00", people: 99 }), { ok: false, reason: "invalid" });
+    assert.deepEqual(await visitor.create({ name: "小華", slot: "11:00" }), { ok: true });
+    // 同一來源每小時 2 筆。
+    assert.deepEqual(await visitor.create({ name: "小華", slot: "12:00" }), { ok: false, reason: "sender" });
+
+    // 其他會員與公開讀取都看不到；站長看得到，但看不到內部欄位。
+    assert.equal(await guard(Booking, alice).count(), 0);
+    assert.equal(await publicReader(Booking).count(), 0);
+    const items = await inbox.list({ sort: { slot: 1 } });
+    assert.deepEqual(items.map((item) => [item.name, item.slot, item.status]), [["小明", "10:00", "new"], ["小華", "11:00", "new"]]);
+    for (const hidden of ["ownerId", "senderKey", "hourBucket"]) {
+      assert.ok(!(hidden in items[0]));
+      await assert.rejects(inbox.list({ filter: { [hidden]: "x" } }), GuardError);
+    }
+    await assert.rejects(inbox.update(items[0]._id, { senderKey: "x" }), GuardError);
+    await assert.rejects(inbox.update(items[0]._id, { ownerId: "alice" }), GuardError);
+
+    // 站長確認並公開後，公開讀取才看得到，而且沒有內部欄位。
+    const updated = await inbox.update(items[0]._id, { status: "confirmed", shown: true });
+    assert.equal(updated.status, "confirmed");
+    assert.ok(!("senderKey" in updated) && !("ownerId" in updated));
+    const shown = await publicReader(Booking).list();
+    assert.equal(shown.length, 1);
+    assert.ok(!("senderKey" in shown[0]) && !("hourBucket" in shown[0]) && !("ownerId" in shown[0]));
+    await assert.rejects(publicReader(Booking).list({ filter: { senderKey: "x" } }), GuardError);
+
+    // 會員拿訪客資料的 id 也讀不到、改不到、刪不掉。
+    const id = String(items[0]._id);
+    assert.equal(await guard(Booking, alice).get(id), null);
+    assert.equal(await guard(Booking, alice).update(id, { name: "改掉" }), null);
+    assert.equal(await guard(Booking, alice).remove(id), false);
+
+    // 全站每小時 4 筆：換來源也一樣；被擋下的那一筆不會留在資料庫。
+    assert.deepEqual(await publicWriter(Booking, { sender: "2.2.2.2" }).create({ name: "a", slot: "13:00" }), { ok: true });
+    assert.deepEqual(await publicWriter(Booking, { sender: "3.3.3.3" }).create({ name: "b", slot: "14:00" }), { ok: true });
+    assert.deepEqual(await publicWriter(Booking, { sender: "4.4.4.4" }).create({ name: "c", slot: "15:00" }), { ok: false, reason: "busy" });
+    assert.equal(await inbox.count(), 4);
+
+    // 同時送出很多筆，留下的也不會超過上限。
+    await inbox.remove(items[1]._id);
+    const results = await Promise.all(
+      Array.from({ length: 8 }, (_, index) => publicWriter(Booking, { sender: \`9.9.9.\${index}\` }).create({ name: "搶", slot: \`race-\${index}\` })),
+    );
+    assert.ok(results.filter((result) => result.ok).length <= 1);
+    assert.ok((await inbox.count()) <= 4);
+
+    assert.equal(await inbox.remove(id), true);
+    for (const item of await inbox.list()) await inbox.remove(item._id);
+    delete process.env.OWNER_EMAILS;
   });
 
   it("無效 id 不會拋錯", async () => {

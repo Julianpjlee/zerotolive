@@ -18,6 +18,7 @@ Next.js 16（App Router、JavaScript）、Tailwind CSS 4、shadcn/ui、MongoDB A
 - 需要公開讀取（例如已發佈的文章）時，在 `defineModel()` 設定 `publicWhen`，再用 `publicReader(Model)` 讀取。讀取前先執行 `await connection()`（從 `next/server` 匯入），否則沒有密鑰時無法建置，內容也會停在部署當下。不要公開寫入。
 - `publicReader()` 不會回傳擁有者。需要顯示作者時，在資料中另存使用者同意公開的顯示名稱。
 - `publicReader()` 會回傳公開資料的所有欄位。不想公開的內容放在另一個沒有 `publicWhen` 的 model，不要和公開資料放在一起。
+- 不要公開寫入，唯一的例外是下一節的 `publicWriter()`。
 - 可以重複建立的資料要有每人筆數上限：先新增，再用 `count()` 檢查，超過就刪除剛新增的那一筆並回報，做法見 `app/dashboard/actions.js`。
 - 看到「索引建立失敗」的錯誤時，這個 model 的讀寫都會停止。依錯誤訊息請使用者清除重複的資料，或刪除同名的舊索引，不要移除 `unique`。替已有資料的欄位加上 `unique` 前，先確認沒有重複值。
 - 不得使用 `mongoose.model()`、`Model.collection`、`mongoose.connection.db` 或原生驅動存取業務資料，這些做法會繞過權限層。
@@ -25,6 +26,18 @@ Next.js 16（App Router、JavaScript）、Tailwind CSS 4、shadcn/ui、MongoDB A
 - `user`、`session`、`account`、`verification`、`rateLimit` 由 Better Auth 管理，其他程式不得直接讀寫，也不得放寬它的設定。
 - 每個 Server Action 與 Route Handler 都要自行呼叫 `requireSession()` 並驗證輸入，不能只靠頁面擋。
 - 例外：第三方服務的 Webhook 沒有登入者，改為先驗證簽章。驗證通過後，用事件中由自己寫入的使用者 id 呼叫 `guard(Model, { user: { id } })`；只有訂單編號時，用 `updateVerified(Model, match, data)` 更新那一筆。
+
+## 訪客送出資料（預約、留言、聯絡表單）
+
+- 在 `defineModel()` 的第三個參數設定 `publicWrite: { fields: [...] }`，列出訪客可以填的欄位。文字欄位一定要有 `maxlength`。訪客不能填的欄位（例如處理狀態）不要列進去。
+- Server Action 不需要 `requireSession()`，但仍要驗證輸入，然後呼叫 `publicWriter(Model, { sender: await senderAddress() }).create(data)`（`senderAddress` 來自 `lib/sender.js`）。它只能新增，不能讀、改、刪。
+- `create()` 回傳 `{ ok: true }` 或 `{ ok: false, reason }`。`reason` 有 `invalid`（內容不合規則）、`duplicate`（`unique` 欄位重複，例如時段已被預約）、`sender`（同一來源送太多次）、`busy`（全站這個小時太多筆）、`full`（總筆數已滿）。每一種都要給訪客看得懂的訊息。
+- 預設上限：同一來源每小時 5 筆、全站每小時 100 筆、總共 5000 筆。可在 `publicWrite` 用 `perSenderPerHour`、`perHour`、`total` 調整，不要調到失去保護作用。
+- 只有站長讀得到這些資料：頁面先 `requireSession()`，用 `isOwner(session)` 判斷，不是站長就 `notFound()`；再用 `ownerInbox(Model, session)` 的 `list()`、`listPage()`、`get()`、`count()`、`update()`、`remove()`。
+- 站長是信箱列在環境變數 `OWNER_EMAILS` 的會員。請使用者到 Vercel 專案的 Settings、Environment Variables 新增 `OWNER_EMAILS`（填他註冊用的信箱），再重新部署。沒有設定時沒有人讀得到，資料仍會保存。站長要先能註冊，所以這時才請使用者做 `/setup`。
+- 訪客送出的內容不會公開。要顯示給其他訪客（例如留言板）時，加一個訪客不能填的欄位當作 `publicWhen` 的條件，由站長審核後才公開；同一個 model 的所有欄位都會一起公開，不想公開的（電話、信箱）放到另一個 model。
+- 沒有登入就無法知道哪些時段已被預約。讓時段欄位 `unique`，重複時回報「已被預約」；要事先顯示已滿的時段，就由站長確認後公開。
+- 訪客填的內容一律當成純文字顯示，不要放進 `dangerouslySetInnerHTML`、連結網址或寄信的標題。
 
 ## 登入
 
@@ -38,7 +51,7 @@ Next.js 16（App Router、JavaScript）、Tailwind CSS 4、shadcn/ui、MongoDB A
 - 首頁 `app/page.js` 是起始畫面，第一步就把它換成使用者的網站首頁，並刪除 `components/start-form.js`、`lib/start-prompt.js` 與 `tests/start-prompt.test.js`。同時把 `app/layout.js` 的標題與說明改成使用者的網站。
 - 會員註冊一開始是關的，因為還不能寄信。網站用不到會員時不要提；需要會員時，新首頁要放上 `/sign-up` 與 `/sign-in` 的連結，並請使用者打開網站的 `/setup` 照步驟做。這些步驟要登入第三方服務，由使用者自己完成。`/setup` 顯示找不到頁面，代表已經開好了。
 - 做完 `/setup` 後只有站長自己能註冊。要讓其他人註冊，還要在 Resend 驗證自己的網域並設定 `EMAIL_FROM`，或開啟 Google 登入（見 `README.md`）。決定功能要不要靠會員之前，先用簡單的話把這一點告訴使用者。
-- 訪客不登入就要送出資料（預約、留言、聯絡表單）時，範本沒有現成做法。先向使用者說明兩種選擇：要求登入，或另外做一個有欄位限制與數量上限的公開寫入方法。後者要改權限層，依下一條辦理。
+- 訪客不登入就要送出資料（預約、留言、聯絡表單）時，用「訪客送出資料」一節的 `publicWriter()`，不用改權限層，也不需要先開會員註冊。站長要看這些資料時才需要登入。
 - 修改 `lib/db/guard.js` 卻沒有 `TEST_MONGODB_URI` 可以跑測試時，不要推送。告訴使用者需要一個測試用資料庫，並帶他建立。
 - 換掉首頁後，一併更新 `README.md` 裡提到起始畫面與範例功能的段落。
 - 推到 `main` 會直接更新正式網站（也就是「部署到正式環境」），所以推之前要先取得使用者同意，問一次就夠。
