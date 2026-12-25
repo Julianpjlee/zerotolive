@@ -20,6 +20,7 @@ const scopeStorage = (globalThis.__guardScope ??= new AsyncLocalStorage());
 const PUBLIC_WHEN = Symbol.for("guard.publicWhen");
 const VERIFIED_KEY = Symbol.for("guard.verifiedKey");
 const GUARDED = Symbol.for("guard.guarded");
+const INDEX_RETRY = Symbol.for("guard.indexRetry");
 
 const FILTER_HOOKS = [
   "find",
@@ -163,19 +164,58 @@ function assertGuarded(Model) {
 
 const hasField = (Model, field) => Object.hasOwn(Model.schema.paths, field);
 
+// 公開讀取時，不回傳的欄位（ownerId 與 select: false）也不能拿來篩選或排序，否則可以一次一次猜出內容。
+function isHidden(Model, field, projection) {
+  if (!projection) return false;
+  const path = Model.schema.path(field);
+  // 陣列欄位的 select: false 也可能寫在元素上，例如 [{ type: String, select: false }]。
+  const element = path.embeddedSchemaType ?? path.caster;
+  return projection[field] === 0 || path.options.select === false || element?.options?.select === false;
+}
+
 // 查詢條件只能使用 model 裡有的欄位，打錯字時會拋錯，不會變成沒有條件。
-function filterFields(Model, filter) {
+function filterFields(Model, filter, projection) {
   const fields = plainFields(filter);
   for (const field of Object.keys(fields)) {
     if (!hasField(Model, field)) throw new GuardError(`沒有這個欄位：${field}`);
+    if (isHidden(Model, field, projection)) throw new GuardError(`不可用 ${field} 篩選`);
   }
   return fields;
+}
+
+const INDEX_RETRY_MS = 30_000;
+const INDEX_HINTS = {
+  11000: "unique 欄位已有重複的資料，請先清除重複的資料",
+  85: "資料庫裡有同名但設定不同的舊索引，請到 Atlas 的 Indexes 刪除舊索引",
+  86: "資料庫裡有同名但設定不同的舊索引，請到 Atlas 的 Indexes 刪除舊索引",
+};
+
+// 連線並等索引建好。全新的資料庫若沒等，同時寫入的重複資料會讓 unique 索引建不起來，之後也不會再擋重複。
+// 索引建不起來時，這個 model 的讀寫都會拋錯，直到問題排除；每 30 秒才重試一次，避免每個請求都重建索引。
+async function ready(Model) {
+  await connectDb();
+  try {
+    await Model.init();
+  } catch (cause) {
+    if (!Model[INDEX_RETRY]) {
+      Model[INDEX_RETRY] = setTimeout(() => {
+        Model[INDEX_RETRY] = undefined;
+        Model.$init = undefined;
+      }, INDEX_RETRY_MS);
+      Model[INDEX_RETRY].unref?.();
+    }
+    const hint = INDEX_HINTS[cause?.code];
+    if (!hint) throw cause; // 連線逾時、權限不足等其他錯誤，維持原本的訊息。
+    const error = new GuardError(`${Model.modelName} 的索引建立失敗：${hint}`);
+    error.cause = cause;
+    throw error;
+  }
 }
 
 function sortFields(Model, sort, projection) {
   const fields = {};
   for (const [field, direction] of Object.entries(sort)) {
-    if (!hasField(Model, field) || projection?.[field] === 0) throw new GuardError(`不可用 ${field} 排序`);
+    if (!hasField(Model, field) || isHidden(Model, field, projection)) throw new GuardError(`不可用 ${field} 排序`);
     if (direction !== 1 && direction !== -1) throw new GuardError("排序方向只能是 1 或 -1");
     fields[field] = direction;
   }
@@ -191,12 +231,12 @@ const idFilter = (id) => {
 // guard 與 publicReader 共用的讀取方法；scope 永遠最後合併，不會被外部條件覆蓋。
 function reader(Model, scope, projection) {
   const run = async (operation) => {
-    await connectDb();
+    await ready(Model);
     return scopeStorage.run(scope, operation);
   };
 
   const fetchPage = async ({ filter, sort = { createdAt: -1 }, limit = 50, page = 1 } = {}) => {
-    const where = { ...filterFields(Model, filter), ...scope };
+    const where = { ...filterFields(Model, filter, projection), ...scope };
     const order = sortFields(Model, sort, projection);
     const size = Math.min(Math.max(Math.trunc(Number(limit)) || 50, 1), 100);
     const index = Math.max(Math.trunc(Number(page)) || 1, 1);
@@ -227,7 +267,7 @@ function reader(Model, scope, projection) {
         return byId ? run(() => Model.findOne({ ...byId, ...scope }, projection).lean().exec()) : null;
       },
       count: async (filter) => {
-        const where = { ...filterFields(Model, filter), ...scope };
+        const where = { ...filterFields(Model, filter, projection), ...scope };
         return run(() => Model.countDocuments(where).exec());
       },
     },
@@ -310,7 +350,7 @@ export async function updateVerified(Model, match, data) {
       throw new GuardError(`不可修改 ${field}`);
     }
   }
-  await connectDb();
+  await ready(Model);
   const result = await scopeStorage.run(scope, () => Model.updateOne(scope, { $set }, { runValidators: true }).exec());
   return result.matchedCount === 1;
 }

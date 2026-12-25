@@ -76,6 +76,11 @@ const limitProfile = async (user) => ({
   },
 });
 
+// 只有信箱註冊可以建立未驗證的帳號。Google 等登入方式回報「信箱未驗證」時一律不建立，
+// 否則別人可以先用你的信箱建立帳號，等你啟用後再用同一個 Google 帳號登入。
+const createProfile = async (user, ctx) =>
+  !user.emailVerified && ctx?.path !== "/sign-up/email" ? false : limitProfile(user);
+
 /**
  * 註冊流程：只收姓名與信箱，密碼由信箱主人點開信中連結後自己設定。
  * 這樣別人就算先用你的信箱註冊，也永遠不會知道可以登入的密碼。
@@ -198,6 +203,9 @@ async function createAuth() {
       ipAddress: { ipAddressHeaders: VERCEL ? ["x-vercel-forwarded-for"] : ["x-forwarded-for"] },
     },
     onAPIError: { errorURL: "/sign-in" },
+    // 範本沒有修改密碼的畫面，所以關閉這個 API。要提供時再移除這一行，並要求登出其他裝置（revokeOtherSessions），
+    // 同時刪除該使用者還沒用過的重設連結。
+    disabledPaths: ["/change-password"],
     emailAndPassword: {
       enabled: true,
       requireEmailVerification: true,
@@ -228,6 +236,14 @@ async function createAuth() {
           ],
         });
         if (!user.emailVerified) {
+          // 啟用前就連結的 Google 等登入方式，沒有證明屬於信箱主人，一併移除。
+          await adapter.deleteMany({
+            model: "account",
+            where: [
+              { field: "userId", value: user.id },
+              { field: "providerId", operator: "ne", value: "credential" },
+            ],
+          });
           await internalAdapter.updateUser(user.id, { emailVerified: true });
           return;
         }
@@ -248,9 +264,10 @@ async function createAuth() {
     },
     socialProviders:
       GOOGLE_CLIENT_ID && GOOGLE_CLIENT_SECRET
-        ? { google: { clientId: GOOGLE_CLIENT_ID, clientSecret: GOOGLE_CLIENT_SECRET } }
+        ? // 範本只用轉址方式登入，所以關閉直接送出 Google 憑證（id token）的登入入口。
+          { google: { clientId: GOOGLE_CLIENT_ID, clientSecret: GOOGLE_CLIENT_SECRET, disableIdTokenSignIn: true } }
         : {},
-    databaseHooks: { user: { create: { before: limitProfile }, update: { before: limitProfile } } },
+    databaseHooks: { user: { create: { before: createProfile }, update: { before: limitProfile } } },
     hooks: { before: beforeAuth, after: afterAuth },
     plugins: [nextCookies()],
   });

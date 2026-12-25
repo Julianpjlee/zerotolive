@@ -49,6 +49,34 @@ const tokens = (email) =>
     .filter((mail) => mail.includes(`收件人：${email}\n`))
     .map((mail) => mail.match(/reset-password\?token=([\w%-]+)/)[1]);
 const signIn = (email, password) => post("/sign-in/email", { email, password });
+const cookies = (response) => response.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
+
+// 假的 Google：在網站啟動前換掉換取憑證的請求，不會連到真的 Google。
+// 授權碼的格式是「信箱前半段:verified」或「信箱前半段:unverified」，決定 Google 回報的信箱與是否已驗證。
+const FAKE_GOOGLE = `
+const realFetch = globalThis.fetch;
+const part = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
+globalThis.fetch = async (input, init) => {
+  if (!String(input?.url ?? input).startsWith("https://oauth2.googleapis.com/token")) return realFetch(input, init);
+  const [name, state] = new URLSearchParams(String(init.body)).get("code").split(":");
+  const now = Math.floor(Date.now() / 1000);
+  const claims = { iss: "https://accounts.google.com", aud: "test-client", sub: "google-" + name, name,
+    email: name + "@example.com", email_verified: state === "verified", iat: now, exp: now + 3600 };
+  return Response.json({ access_token: "x", token_type: "Bearer", expires_in: 3600, scope: "openid email profile",
+    id_token: part({ alg: "RS256", typ: "JWT" }) + "." + part(claims) + ".x" });
+};`;
+
+// 走完 Google 登入，回傳最後被導向的網址。
+async function googleSignIn(name, state) {
+  const start = await post("/sign-in/social", { provider: "google", callbackURL: "/dashboard" });
+  const { url } = await start.json();
+  const query = new URLSearchParams({ code: `${name}:${state}`, state: new URL(url).searchParams.get("state") });
+  const callback = await fetch(`${base}/api/auth/callback/google?${query}`, {
+    redirect: "manual",
+    headers: { cookie: cookies(start) },
+  });
+  return callback.headers.get("location");
+}
 
 describe("登入流程", () => {
   before(async () => {
@@ -63,8 +91,9 @@ describe("登入流程", () => {
         // 清空寄信設定，信件只會印在終端機，不會真的寄出。
         RESEND_API_KEY: "",
         MAILGUN_API_KEY: "",
-        GOOGLE_CLIENT_ID: "",
-        GOOGLE_CLIENT_SECRET: "",
+        GOOGLE_CLIENT_ID: "test-client",
+        GOOGLE_CLIENT_SECRET: "test-secret",
+        NODE_OPTIONS: `--import data:text/javascript,${encodeURIComponent(FAKE_GOOGLE)}`,
       },
     });
     for (const stream of [server.stdout, server.stderr]) stream.on("data", (chunk) => (log += chunk));
@@ -140,10 +169,34 @@ describe("登入流程", () => {
     const email = address("victim");
     const tooLong = await post("/sign-up/email", { name: "x".repeat(81), email: address("long"), password: "" });
     assert.equal(tooLong.status, 400);
-    const cookie = (await signIn(email, "owner-pass-2")).headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
+    const cookie = cookies(await signIn(email, "owner-pass-2"));
     await post("/update-user", { name: "x".repeat(5000) }, { cookie });
     const session = await (await fetch(`${base}/api/auth/get-session`, { headers: { cookie } })).json();
     assert.equal(session.user.name.length, 80);
+  });
+
+  it("Google 回報信箱未驗證時，不能先佔用別人的帳號", async () => {
+    const name = `preempt-${run}`;
+    const email = `${name}@example.com`;
+    assert.match(await googleSignIn(name, "unverified"), /\/sign-in\?error=/);
+
+    await post("/sign-up/email", { name: "本人", email, password: "" });
+    const token = await until(() => tokens(email)[0], "沒有收到信");
+    assert.equal((await post("/reset-password", { newPassword: "owner-pass-1", token })).status, 200);
+    assert.match(await googleSignIn(name, "unverified"), /\/sign-in\?error=/);
+    assert.equal((await signIn(email, "owner-pass-1")).status, 200);
+    // 直接送出 Google 憑證的登入入口已關閉，不能繞過上面的檢查。
+    const direct = await post("/sign-in/social", { provider: "google", idToken: { token: "x.y.z" } });
+    assert.ok(direct.status >= 400 && cookies(direct) === "", `id token 登入應該被拒絕：${direct.status}`);
+    // 信箱已驗證的 Google 帳號可以正常登入同一個帳號。
+    assert.match(await googleSignIn(name, "verified"), /\/dashboard$/);
+  });
+
+  it("修改密碼的 API 已關閉", async () => {
+    const cookie = cookies(await signIn(address("victim"), "owner-pass-2"));
+    const body = { currentPassword: "owner-pass-2", newPassword: "another-pass-3" };
+    assert.equal((await post("/change-password", body, { cookie })).status, 404);
+    assert.equal((await signIn(address("victim"), "owner-pass-2")).status, 200);
   });
 
   it("其他網站不能送出登入請求", async () => {

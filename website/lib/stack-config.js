@@ -13,8 +13,9 @@ export const SITE = {
   repoUrl: "https://github.com/Julianpjlee/zerotolive",
   // 範本所在的子資料夾；使用者與 AI 只會複製這個資料夾
   templateDir: "template",
-  // 使用者會拿到的範本版本。公開後請改成固定標籤，例如 "v1.0.0"，避免 main 一變動就影響新使用者
-  templateRef: "main",
+  // 使用者會拿到的範本版本，固定在一個 commit（完整的 40 碼編號），main 的變動不會直接影響新使用者。
+  // 範本有更新時：先合併範本的修改，再把這裡改成合併後 main 上的 commit 編號。也可以改用不會移動的標籤（例如 v1.0.1）。
+  templateRef: "8c693e76d3d73800e6d91c94e82a2f522b0b8e4a",
   // 免費額度與套件版本的最後查證日期
   verifiedAt: "2026-12-22",
 };
@@ -23,6 +24,7 @@ export const FREE_OPEN_SOURCE = "免費開源";
 export const FREE_TIER = "免費額度";
 
 export const NODE_VERSION = "22.12";
+export const CAPACITOR_NODE_VERSION = "24";
 export const RANDOM_SECRET = `node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"`;
 
 const GOOGLE_STEPS = [
@@ -45,10 +47,10 @@ const PAYMENT_RULES = [
   "目前只做信用卡單次付款，商品可以設定使用天數。需要自動扣款（定期定額）、ATM 或超商付款時，先請使用者向金流公司確認已開通，再依官方文件加上，並補測試。",
   "在金流後台退款後，網站不會自動知道，要依 `DEPLOY.md` 把那筆訂單改成已退款。",
 ];
-const paymentSteps = (company) => [
+const paymentSteps = (company, liveCheck = "") => [
   "先把 `PAYMENT_MODE` 維持在 `test`。通知只能送到公開的 https 網址，本機收不到，所以要部署後才能完整測試。",
   "測試期間任何人都能用測試卡，或用公開的測試金鑰偽造通知，取得付費內容，所以先不要公開網址或放上真正的付費內容。切換成正式收款後，測試訂單會自動失效。",
-  `正式收款要等「上線後確認」的測試付款成功後才切換：在 Vercel 換成${company}的正式商店編號與金鑰，把 \`PAYMENT_MODE\` 改成 \`live\` 並重新部署，再用真的信用卡付一筆小額款項確認。`,
+  `正式收款要等「上線後確認」的測試付款成功後才切換：在 Vercel 換成${company}的正式商店編號與金鑰，把 \`PAYMENT_MODE\` 改成 \`live\` 並重新部署，再用真的信用卡付一筆小額款項確認。${liveCheck}`,
   "退款：先在金流後台退款，再到 Atlas 的 Browse Collections 打開 `orders`，用 `{ orderNo: \"訂單編號\" }` 找到訂單，把 `status` 改成 `refunded`。沒有改的話，對方仍可使用付費內容。",
   "定期到金流後台核對收款。有收款、網站卻沒有開通時，代表通知沒有送達：先確認後台的訂單編號與金額都與 `orders` 相同，再把那筆的 `status` 改成 `paid`。",
   "收費網站屬於商業用途，Vercel 需使用 Pro 方案。也請確認退款規則與發票是否符合法規。",
@@ -163,6 +165,8 @@ export const TOOLS = [
       "信箱沒有驗證就不能登入；重設密碼後要登出其他裝置。註冊與忘記密碼的回應，不得透露信箱是否已註冊。",
       "Better Auth 的 MongoDB 轉接器使用原生驅動。登入相關資料只能由 Better Auth 存取，其他程式不得直接讀寫。它和 Mongoose 各有一組連線，兩邊都要保留 `maxPoolSize: 5`。",
       "正式環境的登入限流使用資料庫儲存（`rateLimit.storage: \"database\"`），不要用記憶體。",
+      "修改密碼的 API 預設關閉（`disabledPaths`）。要提供修改密碼時才移除，並要求 `revokeOtherSessions: true`，同時刪除該使用者還沒用過的重設連結。",
+      "不要放寬 `lib/auth.js` 對第三方登入的檢查：Google 回報信箱未驗證時不建立帳號，也不開放直接送出 Google 憑證的登入（`disableIdTokenSignIn`）。加入其他登入方式前，先確認它會驗證信箱。",
     ],
     deploy: {
       after: true,
@@ -309,7 +313,7 @@ export const TOOLS = [
         "把測試商店的商店代號、HashKey、HashIV 填到環境變數。測試卡號 `4000-2211-1111-1111`，有效期限填未來月份，安全碼任意三碼。",
         "在正式站註冊並完成身分驗證，開通信用卡收款。官網列出的交易額度為個人 20 萬元、企業 60 萬元。",
         "較舊的藍新手冊限制通知網址最多 50 個字元。網址較長又收不到通知時，請改用較短的自訂網域。",
-        ...paymentSteps("藍新"),
+        ...paymentSteps("藍新", "切換前確認金鑰來自正式站 https://www.newebpay.com 的後台，不是測試站 cwww；誤填測試金鑰時，網站無法察覺，別人可以用測試卡取得付費內容。"),
       ],
     },
   },
@@ -332,7 +336,8 @@ export const TOOLS = [
     rules: [
       "付款使用 Stripe Checkout，不自行處理信用卡資料。",
       "Webhook 使用 Snapshot 格式，讀取原始內容（`await request.text()`）後以 `stripe.webhooks.constructEvent()` 驗證簽章。",
-      "建立 Checkout 時把使用者 id 寫進 `client_reference_id`，Webhook 再用它找到付款人；訂閱另外寫進 `subscription_data.metadata`。",
+      "有會員登入時，建立 Checkout 把使用者 id 寫進 `client_reference_id`，Webhook 再用它找到付款人；訂閱另外寫進 `subscription_data.metadata`。",
+      "沒有會員登入時，網站無法知道是誰付的款，不能用來保護付費內容。只能做不需要帳號的交付（例如付款後由 Stripe 寄收據、人工出貨）；需要付費內容時，先請使用者加選資料庫與會員登入。",
       "付款結果只以驗證過簽章的 Webhook 為準，不相信前端回傳；同一事件重複送達時不得重複處理。",
     ],
     deploy: {
@@ -390,13 +395,20 @@ export const TOOLS = [
       ["S3_SECRET_ACCESS_KEY", "IAM 密鑰"],
       ["NEXT_PUBLIC_CDN_URL", "CloudFront 網址"],
     ],
-    rules: ["S3 儲存桶保持私有，只透過 CloudFront 對外；上傳使用短效的預簽網址，並限制類型與大小。"],
+    rules: [
+      "S3 儲存桶保持私有，只透過 CloudFront 對外；上傳前確認登入狀態，並使用短效的預簽網址。",
+      "檔案路徑（key）由伺服器產生：用使用者 id 當前綴，加上隨機字串，不採用瀏覽器傳來的路徑或檔名，否則使用者可以覆蓋別人的檔案。類型只接受明確列出的清單，不接受 `text/html` 與 SVG。",
+      "只傳入 `ContentType` 時，預簽網址不會限制類型，大小也沒有限制。伺服器先檢查類型與大小，在 `PutObjectCommand` 傳入 `ContentType` 與 `ContentLength`，並在 `getSignedUrl()` 傳入 `signableHeaders: new Set([\"content-type\", \"content-length\"])`；瀏覽器上傳時要送出相同的 `Content-Type`。寫測試確認換一種類型或大小上傳會被拒絕。",
+      "建立 `S3Client` 時設定 `requestChecksumCalculation: \"WHEN_REQUIRED\"`，否則預簽網址會帶入空內容的檢查碼，部分 S3 相容服務會拒絕上傳。",
+      "瀏覽器直接上傳到 S3 時，在 `next.config.mjs` 的 `connect-src` 加入該儲存桶的網址（`https://儲存桶名稱.s3.區域.amazonaws.com`），不要開放整個 `amazonaws.com`。",
+    ],
     deploy: {
       title: "設定 S3 與 CloudFront",
       link: "https://aws.amazon.com/cloudfront/pricing/",
       steps: [
         "建立私有的 S3 儲存桶，再建立 CloudFront 並選擇 Free 方案。",
         "建立只能存取該儲存桶的 IAM 使用者，不要使用 root 金鑰。",
+        "瀏覽器要直接上傳時，在儲存桶的 Permissions 設定 CORS：`AllowedOrigins` 只填自己的網站網址，`AllowedMethods` 只填 `PUT`，`AllowedHeaders` 填 `content-type`。沒有設定時，瀏覽器會擋下上傳。",
         "AWS 免費方案帳號（Free Tier）不能使用 CloudFront 的固定費率方案，需先升級為一般帳號。",
         "在 AWS Budgets 設定費用警示，避免其他 AWS 服務產生費用。",
       ],
@@ -416,6 +428,8 @@ export const TOOLS = [
       ["MUX_TOKEN_ID", "Mux API Token ID"],
       ["MUX_TOKEN_SECRET", "Mux API Token 密鑰"],
       ["MUX_WEBHOOK_SECRET", "Mux Webhook 簽章密鑰"],
+      ["MUX_SIGNING_KEY", "Signing Key 的 ID，簽發付費影片的播放權限時使用"],
+      ["MUX_PRIVATE_KEY", "Signing Key 的私鑰（建立時顯示的 base64 內容），只會顯示一次"],
     ],
     rules: ["付費影片使用 signed playback，並在伺服器確認購買紀錄後才簽發播放權限。"],
     deploy: {
@@ -424,6 +438,7 @@ export const TOOLS = [
       link: "https://dashboard.mux.com/signup",
       steps: [
         "建立 API Access Token，只勾選 Mux Video 權限。",
+        "付費影片需要簽章播放：在 Settings 的 Signing Keys 建立一組，把 Key ID 填到 `MUX_SIGNING_KEY`，私鑰填到 `MUX_PRIVATE_KEY`。私鑰只會顯示一次。",
         "新增 Webhook，網址為 `https://你的網域/api/webhooks/mux`，把簽章密鑰填到 `MUX_WEBHOOK_SECRET`。",
         "免費方案最多存放 10 支影片，且不含直播。",
       ],
@@ -464,12 +479,20 @@ export const TOOLS = [
       ["QSTASH_TOKEN", "QStash Token"],
       ["QSTASH_CURRENT_SIGNING_KEY", "目前的簽章密鑰"],
       ["QSTASH_NEXT_SIGNING_KEY", "下一組簽章密鑰"],
+      ["QSTASH_URL", "歐洲區帳號維持預設值；美國區改成 https://qstash-us-east-1.upstash.io。不要留空。Token 與簽章密鑰也要用同一區的", "https://qstash.upstash.io"],
     ],
-    rules: ["接收 QStash 的路由必須驗證簽章，並能承受同一則訊息重複送達。"],
+    rules: [
+      "接收 QStash 的路由必須驗證簽章，並能承受同一則訊息重複送達。",
+      "簽章驗證用 `Receiver`，在處理請求時才建立。不要在檔案最外層使用 `verifySignatureAppRouter()`，沒有金鑰時會無法建置。",
+      "驗證時一定要傳入 `url`：用設定好的正式網址加上這個路由的路徑組成，不要用 `request.url`。出現 invalid subject 時是網址不一致，修正網址，不要省略 `url`，否則別的路由的簽章也會通過。不要開啟 `devMode`。",
+    ],
     deploy: {
       title: "設定 Upstash QStash",
       link: "https://console.upstash.com/qstash",
-      steps: ["從 QStash 頁面複製 Token 與兩組簽章密鑰。"],
+      steps: [
+        "從 QStash 頁面複製 Token 與兩組簽章密鑰。",
+        "帳號在美國區時，把 `QSTASH_URL` 改成 `https://qstash-us-east-1.upstash.io`；歐洲區維持 `https://qstash.upstash.io`。",
+      ],
     },
   },
   {
@@ -501,7 +524,10 @@ export const TOOLS = [
     url: "https://learn.microsoft.com/clarity/",
     packages: ["@microsoft/clarity@1"],
     env: [["NEXT_PUBLIC_CLARITY_PROJECT_ID", "Clarity 專案 ID"]],
-    rules: ["含個人資料的畫面要設定遮罩，避免被 Clarity 錄下。"],
+    rules: [
+      "Clarity 只在正式環境載入，並依當地法規取得訪客同意後才載入。",
+      "含個人資料的畫面要設定遮罩，避免被 Clarity 錄下。",
+    ],
     deploy: {
       title: "建立 Microsoft Clarity",
       link: "https://clarity.microsoft.com",
@@ -523,6 +549,7 @@ export const TOOLS = [
       ["NEXT_PUBLIC_POSTHOG_HOST", "例如 https://us.i.posthog.com 或 https://eu.i.posthog.com"],
     ],
     rules: [
+      "PostHog 只在正式環境載入，並依當地法規取得訪客同意後才載入。",
       "事件內容不得包含密碼、密鑰或付款資料。",
       "安全標頭的 `script-src` 與 `connect-src` 加入 `https://*.posthog.com`，並設定 `worker-src 'self' blob: data:`。",
     ],
@@ -543,7 +570,10 @@ export const TOOLS = [
     url: "https://docs.crisp.chat",
     packages: ["crisp-sdk-web@1"],
     env: [["NEXT_PUBLIC_CRISP_WEBSITE_ID", "Crisp 網站 ID"]],
-    rules: ["Crisp 只在使用者端元件載入，不要把密鑰或內部資料傳給它。"],
+    rules: [
+      "Crisp 只在使用者端元件載入，不要把密鑰或內部資料傳給它。",
+      "Crisp 只在正式環境載入，並依當地法規取得訪客同意後才載入。",
+    ],
     deploy: {
       title: "建立 Crisp 客服",
       link: "https://app.crisp.chat",
@@ -615,9 +645,11 @@ export const TOOLS = [
     url: "https://www.electronjs.org/docs/latest",
     devPackages: ["electron@45", "electron-builder@26"],
     rules: [
-      "使用 electron-builder 打包。",
-      "Electron 視窗載入已部署的正式網址，不把伺服器密鑰打包進 App。",
-      "保持 `contextIsolation` 與 `sandbox` 開啟、`nodeIntegration` 關閉，並阻擋前往其他網域。",
+      "使用 electron-builder 打包。桌面程式只放在 `electron/` 資料夾，視窗載入已部署的正式網址。",
+      "electron-builder 預設會把整個專案放進 App，包含 `.env.local` 與網站原始碼，而安裝檔任何人都能解開。在 `package.json` 的 `build` 設定 `\"files\": [\"electron/**/*\", \"package.json\", \"!node_modules/**\"]` 與 `\"directories\": { \"output\": \"dist-electron\" }`，並在 `.gitignore` 加上 `/dist-electron/`。",
+      "打包使用 `npx electron-builder --publish never`，並在 `build` 設定 `\"npmRebuild\": false`。每次打包後檢查 `app.asar`：Windows 與 Linux 執行 `npx asar list dist-electron/平台-unpacked/resources/app.asar`，macOS 的檔案在 `dist-electron/mac*/App名稱.app/Contents/Resources/app.asar`。裡面只能有 `electron/` 與 `package.json`。出現 `.env`、`app/`、`lib/`、`.next` 或 `node_modules` 時不得發佈，先修正設定再重新打包。",
+      "保持 `contextIsolation` 與 `sandbox` 開啟、`nodeIntegration` 關閉，並阻擋前往其他網域。用 `setWindowOpenHandler` 拒絕新視窗，用 `setPermissionRequestHandler` 預設拒絕權限要求；不要提供 preload API 給自己網站以外的頁面。",
+      "付款與 Google 登入不要在 App 視窗內進行：信用卡驗證會轉到各家銀行的網域，無法逐一放行，Google 也可能拒絕在 App 視窗內登入。不要為此放寬網域限制，改用 `shell.openExternal` 以系統瀏覽器開啟自己網站的付款或登入頁（只允許自己網站的 https 網址），並先告訴使用者：付款完成後要回到 App 重新整理，App 內登入請用信箱。",
     ],
     deploy: {
       title: "打包 Electron 桌面 App",
@@ -637,7 +669,8 @@ export const TOOLS = [
     packages: ["@capacitor/core@9", "@capacitor/ios@9", "@capacitor/android@9"],
     devPackages: ["@capacitor/cli@9"],
     rules: [
-      "手機 App 的介面需另外以靜態檔打包，並呼叫已部署網站的 API；不把伺服器密鑰打包進 App。",
+      "手機 App 的介面需另外以靜態檔打包，不把伺服器密鑰打包進 App。App 只能呼叫已部署網站上不需要登入的公開 API；這些路由要另外為 App 的來源（`https://localhost`、`capacitor://localhost`）加上 CORS，不帶 cookie。",
+      "網站的登入只接受來自同一個網站的請求，App 內呼叫登入 API 會被拒絕（403）。需要會員功能的 App 目前不支援：先告訴使用者，不要自行放寬 `trustedOrigins`、替登入或需要登入的路由加上 CORS，或關閉來源檢查。",
     ],
     deploy: {
       title: "打包 Capacitor 手機 App",
@@ -724,12 +757,16 @@ export const TEXT = {
 
   principles: [
     "不得自行引入清單以外的套件或服務。確實需要時，先說明理由並取得使用者同意。",
-    "這個網站使用自己的資料庫與登入，不與其他網站共用帳號、資料庫或密鑰。",
+    // needs：只有選了這個工具（"env" 代表任何需要環境變數的工具）才會寫進規範。
+    { needs: "env", text: "這個網站使用自己的帳號、資料庫與密鑰，不與其他網站共用。" },
     "不得讀取、輸出、提交或外傳 `.env`、`.env.local` 或任何密鑰。需要確認時，只檢查變數是否存在。",
     "新增環境變數時，只更新 `.env.example` 的名稱與說明，由使用者自行填值。",
     "只有可以公開的值才能使用 `NEXT_PUBLIC_` 前綴。",
     "所有外部輸入都要在伺服器端驗證；不要使用 `dangerouslySetInnerHTML`。",
-    "沒有設定密鑰時也要能完成 `npm run build`，所以資料庫、寄信等連線只能在第一次使用時建立，不要寫在檔案最外層。",
+    {
+      needs: "env",
+      text: "沒有設定密鑰時也要能完成 `npm run build`，所以資料庫、寄信等連線只能在第一次使用時建立，不要寫在檔案最外層。",
+    },
     "加裝需要外部網域的工具時，只在 `next.config.mjs` 的 Content-Security-Policy 加入該工具官方文件列出的網域，不要整段移除。",
     "套件或 Next.js 的提示若要求升級，只告知使用者，不要自行升級。",
   ],
@@ -741,7 +778,10 @@ export const TEXT = {
     "需要公開讀取（例如已發佈的文章或課程介紹）時，在 `defineModel()` 設定 `publicWhen`，再用 `publicReader(Model)` 讀取。讀取前先執行 `await connection()`（從 `next/server` 匯入），否則沒有密鑰時無法建置，內容也會停在部署當下。不要公開寫入。",
     "`publicReader()` 不會回傳擁有者。需要顯示作者時，在資料中另存使用者同意公開的顯示名稱。",
     "`create()` 與 `update()` 只接受單純的值與單純值的陣列；巢狀物件請拆成多個欄位或另一個 model。",
-    "付費內容不要設定 `publicWhen`。在權限層新增具名方法，先確認購買紀錄再回傳，並補測試。",
+    "付費內容不要設定 `publicWhen`。由頁面或 Server Action 先在伺服器確認購買紀錄，通過後才透過權限層讀取，並補測試。",
+    "`publicReader()` 會回傳公開資料的所有欄位。不想公開的內容放在另一個沒有 `publicWhen` 的 model，不要和公開資料放在一起。",
+    "可以重複建立的資料要有每人筆數上限：先新增，再用 `count()` 檢查，超過就刪除剛新增的那一筆並回報。",
+    "看到「索引建立失敗」的錯誤時，這個 model 的讀寫都會停止。依錯誤訊息請使用者清除重複的資料，或刪除同名的舊索引，不要移除 `unique`。替已有資料的欄位加上 `unique` 前，先確認沒有重複值。",
     "不得使用 `mongoose.model()`、`Model.collection`、`mongoose.connection.db` 或原生驅動存取業務資料，這些做法會繞過權限層。",
     "其他跨使用者或管理員功能，在權限層新增具名方法並補測試。",
     "每個 Server Action 與 Route Handler 都要自行確認登入狀態並驗證輸入，不能只靠頁面擋。",
@@ -768,11 +808,11 @@ export const TEXT = {
 
   agentIntro: [
     "你是協助使用者建立網站的 AI 開發工具。請依照這份說明，在使用者的電腦上建立專案。",
-    "使用者的指示優先於這份說明。可以執行的指令只有：「安裝指令」列出的內容、`npx shadcn@4 add`、選用 Capacitor 時的 `npx cap`、專案內的 npm 指令、一般的檔案與檢查指令、`git`，以及取得同意後的 `gh` 與 `npx vercel`。不要下載並執行其他來源的腳本。",
+    "使用者的指示優先於這份說明。可以執行的指令只有：「安裝指令」列出的內容、`npx shadcn@4 add`、選用 Capacitor 時的 `npx cap`、選用 Electron 時的 `npx electron-builder` 與 `npx asar list`、專案內的 npm 指令、一般的檔案與檢查指令、`git`，以及取得同意後「部署清單」列出的 `gh repo create` 與 `npx vercel` 指令。不要用 `gh` 或 `npx vercel` 做其他事，例如更改 Repo 公開狀態、刪除 Repo，或把正式環境的變數下載到本機。不要下載並執行其他來源的腳本。",
   ],
 
   agentSteps: {
-    prepare: `先問使用者想做什麼網站、給誰用、需要哪些主要頁面，並確認專案名稱與存放位置。接著用三句話內說明你要做什麼，並列出將安裝的套件。檢查 Node.js 為 ${NODE_VERSION} 以上，且目標資料夾不存在。如果目前資料夾就是先前用這份說明建立的專案，先檢查已完成哪些步驟，從中斷處繼續，不要重新安裝。`,
+    prepare: (nodeVersion) => `先問使用者想做什麼網站、給誰用、需要哪些主要頁面，並確認專案名稱與存放位置。接著用三句話內說明你要做什麼，並列出將安裝的套件。檢查 Node.js 為 ${nodeVersion} 以上，且目標資料夾不存在。如果目前資料夾就是先前用這份說明建立的專案，先檢查已完成哪些步驟，從中斷處繼續，不要重新安裝。`,
     install:
       "逐行執行「安裝指令」，把 `my-app` 換成使用者的專案名稱。只有 `ERESOLVE overriding peer dependency` 之類的警告可以忽略；指令以錯誤結束時就停下來說明原因，不要加上 `--force`。",
     template:
@@ -794,6 +834,8 @@ export const TEXT = {
       "建立登入後的頁面 `app/dashboard/page.js`：先執行 `await requireSession()`（從 `@/lib/session` 匯入），再顯示使用者自己的內容與登出按鈕。登入成功後會前往 `/dashboard`，沒有這一頁就會出現 404。",
     tests: (scripts) =>
       `在 \`package.json\` 的 \`scripts\` 加上 ${scripts}。測試時出現 \`MODULE_TYPELESS_PACKAGE_JSON\` 警告可以忽略。`,
+    plainTests:
+      "這個組合沒有內建測試。有計算、轉換或驗證邏輯時，把它寫成 `lib/` 裡不依賴畫面的函式，用 Node.js 內建的測試工具寫在 `tests/*.test.js`，並在 `package.json` 的 `scripts` 加上 `\"test\": \"node --test tests/*.test.js\"`。只有靜態內容時可以不寫，但要告訴使用者沒有測試。",
     files:
       "把「AGENTS.md」的內容加進專案根目錄的 `AGENTS.md`；檔案已存在時，加在原有內容後面，不要刪除原本的規則。把「.env.example」存成同名檔案，「部署清單」存成 `DEPLOY.md`。",
     templateFiles:
@@ -822,7 +864,7 @@ export const TEXT = {
     verifyData:
       "資料隔離測試需要專用的測試資料庫 `TEST_MONGODB_URI`；沒有設定時，`npm test` 會略過它們但仍顯示通過，所以要告訴使用者這些測試沒有執行。設定方式：macOS 與 Linux 用 `TEST_MONGODB_URI=\"...\" npm test`，Windows PowerShell 先執行 `$env:TEST_MONGODB_URI=\"...\"`，再執行 `npm test`。",
     deploy:
-      "先執行 `git status`，確認 `.env.local` 不在清單內，再用 `git commit` 提交。取得使用者同意後，依「部署清單」建立 GitHub 私人 Repo 並部署到 Vercel，最後回報網址與尚未完成的項目。",
+      "先執行 `git status`，確認 `.env.local` 不在清單內，再用 `git commit` 提交。取得使用者同意後，依「部署清單」建立 GitHub 私人 Repo 並部署到 Vercel，最後回報網址與尚未完成的項目。正式網址以 Vercel 顯示的為準，不要用專案名稱猜；自己打不開網址時，請使用者開啟確認。",
   },
 
   attachedIntro: "以下檔案都已測試過。請依標示的路徑建立；除非執行步驟另有說明，內容逐字照抄。",
@@ -838,8 +880,8 @@ export const TEXT = {
     noEmail: "沒有寄信服務就無法寄驗證信，登入只能使用 Google。",
     nextAuth: "這裡的 NextAuth.js 只提供 Google 登入，寄信服務不會用在登入。",
     upstash: "Upstash 免費資料庫約 30 天沒使用就會被刪除，刪除前會寄信提醒。",
-    capacitor: "Capacitor 需要 Node.js 24 以上，npm audit 會對它的打包工具顯示高風險警告。",
-    electron: "npm audit 可能對 Electron 的打包工具顯示警告。這些工具只在你的電腦上使用，不會放進網站。",
+    capacitor: "Capacitor 需要 Node.js 24 以上。App 目前無法使用網站的會員登入，只適合不需要登入的功能。",
+    electron: "npm audit 可能對 Electron 的打包工具顯示警告。這些工具只在你的電腦上使用，不會放進網站。打包設定錯誤時，密鑰檔會被放進 App，所以發佈前一定要檢查打包內容。",
     databaseOnly: "沒有會員登入時，資料庫只適合公開讀取的內容。需要讓每個人儲存自己的資料，請加選會員登入。",
     stitch:
       "Stitch Skill 由 Google Labs 提供，但不是 Google 正式支援的產品，內容可能變動。它需要 Google 帳號與 Stitch 金鑰，安裝工具會傳送匿名使用統計。這兩個 Skill 預設會要求免確認執行指令與讀取網頁，安裝後會先移除這項設定。",
