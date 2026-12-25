@@ -11,7 +11,7 @@ export default function SignUpPage() {
   const description = emailEnabled ? "我們會寄信給你，由你設定密碼" : "目前只開放使用 Google 建立帳號";
 
   return (
-    <AuthShell title="建立帳號" description={isGoogleEnabled() || emailEnabled ? description : "目前無法建立帳號"}>
+    <AuthShell title="建立帳號" description={isGoogleEnabled() || emailEnabled ? description : "網站準備中"}>
       <AuthForm mode="sign-up" googleEnabled={isGoogleEnabled()} emailEnabled={emailEnabled} />
     </AuthShell>
   );

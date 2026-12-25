@@ -7,9 +7,9 @@ const MESSAGES = {
   PASSWORD_TOO_SHORT: "密碼至少需要 8 個字元",
   PASSWORD_TOO_LONG: "密碼最多 128 個字元",
   INVALID_TOKEN: "連結已失效，請重新申請",
-  EMAIL_NOT_CONFIGURED: "網站還沒設定寄信功能，暫時無法使用信箱註冊或重設密碼",
+  EMAIL_NOT_CONFIGURED: "網站準備中，還不能註冊或重設密碼",
   EMAIL_SEND_FAILED: "信件寄送失敗，請稍後再試",
-  EMAIL_TEST_MODE: "這個網站還在測試階段，目前只有站長的信箱可以註冊",
+  EMAIL_TEST_MODE: "目前還沒開放註冊。如果你是站長，請用你登入 Vercel（或註冊 Resend）的信箱",
   INVALID_ORIGIN: "目前的網址與網站設定不符，請改用正式網址，或檢查 BETTER_AUTH_URL",
   AUTH_UNAVAILABLE: "登入服務暫時無法連線，請稍後再試",
 };

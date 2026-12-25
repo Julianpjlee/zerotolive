@@ -3,7 +3,6 @@
 import { useMemo, useState } from "react";
 import { TriangleAlertIcon } from "lucide-react";
 import { CopyButton } from "@/components/copy-button";
-import { SecretButton } from "@/components/secret-button";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
@@ -16,7 +15,7 @@ import {
   notices,
   officialLinks,
 } from "@/lib/generate";
-import { DEPLOY_GUIDE, TEXT } from "@/lib/stack-config";
+import { TEXT } from "@/lib/stack-config";
 
 const LINKS = officialLinks();
 
@@ -35,37 +34,6 @@ function OfficialButton({ href, disabled = false, children }) {
         {children}
       </a>
     </Button>
-  );
-}
-
-// 「Deploy with Vercel」只需要兩個值，這裡帶使用者一步一步準備。
-function DeployGuide() {
-  const { title, resendUrl, steps } = DEPLOY_GUIDE;
-  return (
-    <details className="rounded-lg border px-4 py-3 text-sm">
-      <summary className="cursor-pointer rounded-sm font-medium outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50">
-        {title}
-      </summary>
-      <ol className="mt-3 list-decimal space-y-3 pl-5 text-muted-foreground">
-        <li>
-          {steps.secret}
-          <SecretButton />
-        </li>
-        <li>
-          {steps.resend}{" "}
-          <a
-            href={resendUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="underline underline-offset-4 hover:text-foreground"
-          >
-            開啟 Resend 的 API Keys
-          </a>
-        </li>
-        <li>{steps.deploy}</li>
-        <li>{steps.after}</li>
-      </ol>
-    </details>
   );
 }
 
@@ -135,18 +103,14 @@ export function OutputPanel({ selection }) {
           </summary>
           {showPrompt && <TextPreview text={prompt} />}
         </details>
-        <div className="grid gap-2 sm:grid-cols-2">
-          <OfficialButton href={LINKS.template}>查看範本程式碼</OfficialButton>
-          <OfficialButton href={LINKS.deploy} disabled={!fits}>Deploy with Vercel</OfficialButton>
-        </div>
+        <OfficialButton href={LINKS.template}>查看範本程式碼</OfficialButton>
         {LINKS.template && (
           <p className="text-sm text-muted-foreground">
             {fits
-              ? "範本內含核心工具，加選功能由 AI 另外安裝。「Deploy with Vercel」部署的是範本的最新版；「複製給 AI」的安裝指令使用固定版本。"
-              : "目前的組合與範本不同，不能直接部署範本，請改用「複製給 AI」。"}
+              ? "範本內含核心工具，加選功能由 AI 另外安裝。"
+              : "目前的組合與範本不同，AI 會從零建立。"}
           </p>
         )}
-        {LINKS.deploy && fits && <DeployGuide />}
         {notices(selection).map((notice) => (
           <p key={notice} role="note" className="flex gap-2 text-sm">
             <TriangleAlertIcon className="mt-0.5 size-4 shrink-0" />

@@ -104,7 +104,6 @@ export function matchingPreset(selection) {
 export const fitsTemplate = (selection) => TEMPLATE_TOOLS.every((id) => selection.has(id));
 
 const hasAuth = (selection) => selection.has("better-auth") || selection.has("nextauth");
-const authSecretName = (selection) => (selection.has("nextauth") ? "NEXTAUTH_SECRET" : "BETTER_AUTH_SECRET");
 const paymentTool = (selection) => TOOLS.find((tool) => PAYMENT_SOURCE[tool.id] && selection.has(tool.id));
 const paymentFiles = (selection) => PAYMENT_SOURCE[paymentTool(selection)?.id];
 const hasEmail = (selection) => selection.has("resend") || selection.has("mailgun");
@@ -273,8 +272,10 @@ export function deployMd(selection) {
           "在 Environment Variables 填入目前拿得到的變數。密鑰類型選 **Secret**，`NEXT_PUBLIC_` 開頭的選 **Config**。密鑰由使用者自己填，不要貼進 AI 對話。",
         hasEnv &&
           "資料庫、登入與金流的變數只勾選 Production。預覽版需要這些功能時，另外建立測試用的資料庫與金鑰，不要和正式環境共用。",
-        hasAuth(selection) &&
-          `登入密鑰請重新產生一組，不要沿用本機的：\`${RANDOM_SECRET}\`。由 AI 執行時，取得同意後用 \`${VERCEL_SECRET(authSecretName(selection))}\` 直接寫進 Vercel，密鑰不會顯示在畫面上，使用者不用自己複製貼上。`,
+        selection.has("better-auth") &&
+          `登入密鑰 \`BETTER_AUTH_SECRET\` ：資料庫由 Vercel 建立（方法一）時不用設定，網站會自動由資料庫密碼推導。自己到 Atlas 建立（方法二）時必須設定，由 AI 執行時，取得同意後用 \`${VERCEL_SECRET("BETTER_AUTH_SECRET")}\` 直接寫進 Vercel，不要沿用本機的。`,
+        selection.has("nextauth") &&
+          `登入密鑰請重新產生一組，不要沿用本機的：\`${RANDOM_SECRET}\`。由 AI 執行時，取得同意後用 \`${VERCEL_SECRET("NEXTAUTH_SECRET")}\` 直接寫進 Vercel，密鑰不會顯示在畫面上，使用者不用自己複製貼上。`,
         selection.has("better-auth") && "`BETTER_AUTH_URL` 請留空，系統會自動使用正式網址。",
         selection.has("nextauth") && "不要新增 `NEXTAUTH_URL`，系統會自動使用正式網址；填入空白值會讓建置失敗或登入頁出錯。",
         "按下 Deploy；由 AI 執行時，取得同意後使用 `npx vercel --prod`。第一次部署就是正式環境。之後推送到主要分支會自動部署，推送其他分支，或執行沒有 `--prod` 的 `npx vercel`，只會產生預覽版。",
@@ -456,9 +457,8 @@ export function officialLinks() {
   const main = `${SITE.repoUrl}/tree/main/${SITE.templateDir}`;
   const query = new URLSearchParams({
     "repository-url": main,
-    env: TEMPLATE_ENV.join(","),
-    envDescription: "兩個值的取得方式請見範本說明。資料庫由 Vercel 自動建立，不用填連線字串。",
-    envLink: `${SITE.repoUrl}/blob/main/${SITE.templateDir}/README.md`,
+    // 目前不需要使用者填任何變數；日後有需要時，才會出現在按鈕的網址上。
+    ...(TEMPLATE_ENV.length > 0 && { env: TEMPLATE_ENV.join(",") }),
     stores: JSON.stringify(TEMPLATE_STORES),
   });
   return { template: url, deploy: `https://vercel.com/new/clone?${query}` };

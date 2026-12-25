@@ -6,6 +6,7 @@ import { betterAuth } from "better-auth";
 import { APIError, createAuthMiddleware } from "better-auth/api";
 import { nextCookies } from "better-auth/next-js";
 import { mongodbAdapter } from "@better-auth/mongo-adapter";
+import { authSecret } from "./auth-secret";
 import { databaseOptions } from "./db/name";
 import { isEmailEnabled, sendEmail } from "./email";
 
@@ -183,16 +184,16 @@ async function applySignUpName(ctx) {
 }
 
 async function createAuth() {
-  const { MONGODB_URI, BETTER_AUTH_SECRET, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, VERCEL } = process.env;
+  const { MONGODB_URI, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, VERCEL } = process.env;
   if (!MONGODB_URI) throw new Error("缺少環境變數 MONGODB_URI");
-  if (!BETTER_AUTH_SECRET) throw new Error("缺少環境變數 BETTER_AUTH_SECRET");
-  if (BETTER_AUTH_SECRET.length < 32) throw new Error("BETTER_AUTH_SECRET 至少需要 32 個字元");
+  // 沒有設定 BETTER_AUTH_SECRET 時，由資料庫密碼推導，見 lib/auth-secret.js。
+  const secret = authSecret();
 
   const client = await connectClient();
 
   const auth = betterAuth({
     ...siteUrls(),
-    secret: BETTER_AUTH_SECRET,
+    secret,
     database: mongodbAdapter(client.db(databaseOptions(MONGODB_URI).dbName), { client }),
     rateLimit: {
       enabled: process.env.NODE_ENV === "production",
@@ -210,7 +211,8 @@ async function createAuth() {
     onAPIError: { errorURL: "/sign-in" },
     // 範本沒有修改密碼的畫面，所以關閉這個 API。要提供時再移除這一行，並要求登出其他裝置（revokeOtherSessions），
     // 同時刪除該使用者還沒用過的重設連結。
-    disabledPaths: ["/change-password"],
+    // 信箱驗證改由註冊信裡的設定密碼連結完成，也沒有更換信箱的功能，所以一併關閉用不到的驗證與換信箱 API。
+    disabledPaths: ["/change-password", "/verify-email", "/send-verification-email", "/change-email"],
     emailAndPassword: {
       enabled: true,
       requireEmailVerification: true,

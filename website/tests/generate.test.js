@@ -264,9 +264,10 @@ describe("範本網址", () => {
       const links = gen.officialLinks();
       assert.equal(new URL(links.deploy).searchParams.get("repository-url"), "https://github.com/example/site/tree/main/template");
       assert.ok(links.template.includes(`/tree/${SITE.templateRef}/`));
-      // 按鈕只要求兩個值；資料庫交給 Vercel 建立，連線字串不用自己填。
+      // 按鈕不要求填任何值：資料庫交給 Vercel 建立，登入密鑰由範本自動推導。
       const query = new URL(links.deploy).searchParams;
-      assert.equal(query.get("env"), "BETTER_AUTH_SECRET,RESEND_API_KEY");
+      assert.deepEqual([...query.keys()], ["repository-url", "stores"]);
+      assert.ok("lib/auth-secret.js" in TEMPLATE_SOURCE);
       assert.deepEqual(JSON.parse(query.get("stores")), [
         { type: "integration", integrationSlug: "mongodbatlas", productSlug: "atlas", protocol: "storage" },
       ]);

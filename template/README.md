@@ -20,26 +20,27 @@ cp .env.example .env.local
 npm run dev
 ```
 
-在 `.env.local` 填入 `MONGODB_URI` 與 `BETTER_AUTH_SECRET`，再開啟終端機顯示的網址。資料庫由 Vercel 建立時，可以用 `npx vercel env pull .env.development.local` 取得 `MONGODB_URI`。
+在 `.env.local` 填入 `MONGODB_URI`與 `BETTER_AUTH_SECRET`，再開啟終端機顯示的網址。資料庫由 Vercel 建立時，可以用 `npx vercel env pull .env.development.local` 取得 `MONGODB_URI`。
 
 註冊信會印在終端機。`npm run build` 加 `npm start` 屬於正式模式，沒有設定 Resend 時註冊頁會停用。
 
 ## 部署到 Vercel
 
-最省事的做法是用 ZeroToLive 網站上的「Deploy with Vercel」按鈕，只需要準備兩個值：
+用 ZeroToLive 網站上的「一鍵部署」按鈕，不用準備任何值：
 
-1. `BETTER_AUTH_SECRET`：在 ZeroToLive 網站按「產生登入密鑰」，或執行 `.env.example` 裡的指令。
-2. `RESEND_API_KEY`：到 [Resend](https://resend.com/api-keys) 註冊並建立金鑰。
+1. 按下按鈕，登入 Vercel。
+2. Vercel 會請你建立 MongoDB Atlas 資料庫，選 Free 方案即可，連線字串會自動填好。
+3. 按 Deploy。
 
-按下按鈕後，Vercel 會請你建立 MongoDB Atlas 資料庫（選 Free 方案），並自動填好 `MONGODB_URI`、建立資料庫帳號與開放連線，不需要自己到 Atlas 設定。貼上兩個值後按 Deploy 即可。
+網站上線後，首頁會帶你完成最後一步「開啟寄信」（在 Vercel 加入 Resend），會員就能註冊。
 
-已經有 Vercel 專案時，也可以在專案的 Storage 分頁選 Create Database、MongoDB Atlas，效果相同。想自己到 Atlas 建立資料庫也可以，把連線字串填到 `MONGODB_URI` 就好。
+- 登入密鑰 `BETTER_AUTH_SECRET` 可以不填：資料庫由 Vercel 建立時，會由資料庫密碼自動推導（見 `lib/auth-secret.js`）。自己到 Atlas 建立資料庫時必須自己設定。連線字串要和密鑰一樣小心保管。更換資料庫密碼後，所有人都要重新登入。
+- 已經有 Vercel 專案時，也可以在專案的 Storage 分頁選 Create Database、MongoDB Atlas，效果相同。想自己到 Atlas 建立資料庫也可以，這時要自己填 `MONGODB_URI` 與 `BETTER_AUTH_SECRET` 兩個值。
+- `BETTER_AUTH_URL` 請留空。若使用 Google 登入，在 Google Cloud 加入回呼網址 `https://你的網域/api/auth/callback/google`。
 
-`BETTER_AUTH_URL` 請留空。若使用 Google 登入，在 Google Cloud 加入回呼網址 `https://你的網域/api/auth/callback/google`。
+### 只有自己能註冊的階段
 
-### 寄信的測試階段
-
-`EMAIL_FROM` 留空時，網站使用 Resend 的測試寄件人，只會寄到你註冊 Resend 的那個信箱。這時只有你自己能註冊，其他信箱會看到「這個網站還在測試階段，目前只有站長的信箱可以註冊」。
+`EMAIL_FROM` 留空時，信只會寄到你註冊 Resend 的那個信箱，所以只有你自己能註冊，其他人會看到「目前還沒開放註冊」。
 
 要開放他人註冊，先在 Resend 驗證你自己的網域，再把 `EMAIL_FROM` 設成該網域的寄件人並重新部署。沒有網域時可以先只用 Google 登入。
 
