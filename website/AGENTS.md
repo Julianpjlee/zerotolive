@@ -5,6 +5,7 @@
 - 不建立 API Route、Server Action 或任何後端，不接收上傳，不提供檔案下載，不載入第三方腳本。
 - 工具、套件、額度與範本文字只改 `lib/stack-config.js`，寄信範例只改 `lib/email-source.js`，付款程式碼只改 `lib/payment-source.js`；套件一律鎖定主版本，並先查證官方來源。
 - 產出內容只能由預先定義的選項組成，不讀取網址參數或 localStorage；以純文字顯示，不使用 `dangerouslySetInnerHTML`。
+- 唯一的例外是「產生登入密鑰」（`components/secret-button.js`）：只能用瀏覽器的 `crypto.getRandomValues` 產生，不儲存、不傳送、不放進網址或任何連結，平常也不顯示在畫面上。
 - 不得放寬 `vercel.json` 的安全標頭。
 - 不得引用這個資料夾以外的檔案。`lib/template-source.js` 是自動產生的，不要手動修改。
 - 修改畫面、安全標頭或 `scripts/postbuild.mjs` 後，建置並執行 `npm run test:browser`。

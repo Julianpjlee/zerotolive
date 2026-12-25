@@ -6,6 +6,7 @@ import { betterAuth } from "better-auth";
 import { APIError, createAuthMiddleware } from "better-auth/api";
 import { nextCookies } from "better-auth/next-js";
 import { mongodbAdapter } from "@better-auth/mongo-adapter";
+import { databaseOptions } from "./db/name";
 import { isEmailEnabled, sendEmail } from "./email";
 
 const NAME_MAX = 80;
@@ -161,6 +162,10 @@ const afterAuth = createAuthMiddleware(async (ctx) => {
     });
   } catch (error) {
     console.error("註冊信寄送失敗", error);
+    // 寄信服務還在測試模式：只有站長自己的信箱收得到，如實告訴訪客，不要讓他一直重試。
+    if (error?.code === "EMAIL_TEST_MODE") {
+      throw new APIError("FORBIDDEN", { code: "EMAIL_TEST_MODE", message: "Email is in test mode" });
+    }
     throw new APIError("BAD_GATEWAY", { code: "EMAIL_SEND_FAILED", message: "Failed to send email" });
   }
   // 不論信箱是否已註冊，都回傳相同內容。直接回傳 Response，才不會沿用建立失敗時的狀態碼。
@@ -188,7 +193,7 @@ async function createAuth() {
   const auth = betterAuth({
     ...siteUrls(),
     secret: BETTER_AUTH_SECRET,
-    database: mongodbAdapter(client.db(), { client }),
+    database: mongodbAdapter(client.db(databaseOptions(MONGODB_URI).dbName), { client }),
     rateLimit: {
       enabled: process.env.NODE_ENV === "production",
       storage: "database",

@@ -44,6 +44,7 @@ const nextConfig = {
 export default nextConfig;
 `,
   "lib/db/connect.js": `import mongoose from "mongoose";
+import { databaseOptions } from "./name.js";
 
 // 快取連線：serverless 會重複載入模組，M0 免費叢集最多只有 500 條連線。
 const cache = (globalThis.__mongoose ??= { promise: null });
@@ -53,13 +54,31 @@ export function connectDb() {
     const uri = process.env.MONGODB_URI;
     if (!uri) throw new Error("缺少環境變數 MONGODB_URI");
     cache.promise = mongoose
-      .connect(uri, { maxPoolSize: 5, serverSelectionTimeoutMS: 8000 })
+      .connect(uri, { ...databaseOptions(uri), maxPoolSize: 5, serverSelectionTimeoutMS: 8000 })
       .catch((error) => {
         cache.promise = null;
         throw error;
       });
   }
   return cache.promise;
+}
+`,
+  "lib/db/name.js": `// 連線字串裡有寫資料庫名稱時，以它為準。
+const NAMED = /^mongodb(\\+srv)?:\\/\\/[^/?]+\\/[^?]/;
+
+/**
+ * 連線字串沒有寫資料庫名稱時（例如由 Vercel 自動建立的 MONGODB_URI），依環境使用不同的資料庫：
+ * 正式環境用 app，預覽版用 app-preview，本機開發用 app-development。
+ * 這樣同一個叢集也不會讓預覽版或本機開發動到正式資料。
+ */
+export function databaseOptions(uri) {
+  if (NAMED.test(uri ?? "")) return {};
+  const { VERCEL_ENV, NODE_ENV } = process.env;
+  const stage = (VERCEL_ENV || (NODE_ENV === "production" ? "production" : "development"))
+    .toLowerCase()
+    .replace(/[^a-z0-9-]/g, "-")
+    .slice(0, 30);
+  return { dbName: stage === "production" ? "app" : \`app-\${stage}\` };
 }
 `,
   "lib/db/guard.js": `import { AsyncLocalStorage } from "node:async_hooks";
@@ -731,6 +750,7 @@ import { betterAuth } from "better-auth";
 import { APIError, createAuthMiddleware } from "better-auth/api";
 import { nextCookies } from "better-auth/next-js";
 import { mongodbAdapter } from "@better-auth/mongo-adapter";
+import { databaseOptions } from "./db/name";
 import { isEmailEnabled, sendEmail } from "./email";
 
 const NAME_MAX = 80;
@@ -886,6 +906,10 @@ const afterAuth = createAuthMiddleware(async (ctx) => {
     });
   } catch (error) {
     console.error("註冊信寄送失敗", error);
+    // 寄信服務還在測試模式：只有站長自己的信箱收得到，如實告訴訪客，不要讓他一直重試。
+    if (error?.code === "EMAIL_TEST_MODE") {
+      throw new APIError("FORBIDDEN", { code: "EMAIL_TEST_MODE", message: "Email is in test mode" });
+    }
     throw new APIError("BAD_GATEWAY", { code: "EMAIL_SEND_FAILED", message: "Failed to send email" });
   }
   // 不論信箱是否已註冊，都回傳相同內容。直接回傳 Response，才不會沿用建立失敗時的狀態碼。
@@ -913,7 +937,7 @@ async function createAuth() {
   const auth = betterAuth({
     ...siteUrls(),
     secret: BETTER_AUTH_SECRET,
-    database: mongodbAdapter(client.db(), { client }),
+    database: mongodbAdapter(client.db(databaseOptions(MONGODB_URI).dbName), { client }),
     rateLimit: {
       enabled: process.env.NODE_ENV === "production",
       storage: "database",
@@ -1031,6 +1055,7 @@ export const authClient = createAuthClient();
   INVALID_TOKEN: "連結已失效，請重新申請",
   EMAIL_NOT_CONFIGURED: "網站還沒設定寄信功能，暫時無法使用信箱註冊或重設密碼",
   EMAIL_SEND_FAILED: "信件寄送失敗，請稍後再試",
+  EMAIL_TEST_MODE: "這個網站還在測試階段，目前只有站長的信箱可以註冊",
   INVALID_ORIGIN: "目前的網址與網站設定不符，請改用正式網址，或檢查 BETTER_AUTH_URL",
   AUTH_UNAVAILABLE: "登入服務暫時無法連線，請稍後再試",
 };
@@ -1642,14 +1667,16 @@ describe("登入流程", () => {
   "lib/email.js": `import "server-only";
 import { Resend } from "resend";
 
+// Resend 提供的測試寄件人：不用驗證網域，但只能寄到 Resend 帳號本人的信箱。
+const TEST_FROM = "onboarding@resend.dev";
+
 const isProduction = () => process.env.NODE_ENV === "production";
 
 // 正式模式一定要設定寄信，否則 sendEmail() 會拋錯，註冊頁也會停用。
-export const isEmailEnabled = () =>
-  !isProduction() || Boolean(process.env.RESEND_API_KEY && process.env.EMAIL_FROM);
+export const isEmailEnabled = () => !isProduction() || Boolean(process.env.RESEND_API_KEY);
 
 export async function sendEmail({ to, subject, text }) {
-  if (!isEmailEnabled()) throw new Error("缺少環境變數 RESEND_API_KEY 或 EMAIL_FROM");
+  if (!isEmailEnabled()) throw new Error("缺少環境變數 RESEND_API_KEY");
 
   if (!process.env.RESEND_API_KEY) {
     // 本機開發沒有金鑰時，直接把信件內容印在終端機。
@@ -1657,13 +1684,20 @@ export async function sendEmail({ to, subject, text }) {
     return;
   }
 
-  const { error } = await new Resend(process.env.RESEND_API_KEY).emails.send({
-    from: process.env.EMAIL_FROM || "onboarding@resend.dev",
-    to,
-    subject,
-    text,
-  });
-  if (error) throw new Error(\`寄信失敗：\${error.message}\`);
+  // 沒有設定 EMAIL_FROM 時使用測試寄件人，站長可以先用自己的信箱試用。
+  const from = process.env.EMAIL_FROM || TEST_FROM;
+  const { error } = await new Resend(process.env.RESEND_API_KEY).emails.send({ from, to, subject, text });
+  if (!error) return;
+
+  if (error.statusCode === 403 && from.includes("@resend.dev")) {
+    const failure = new Error(
+      "寄信失敗：還沒驗證網域，目前只能寄到你註冊 Resend 的那個信箱。" +
+        "要讓其他人收到信，請到 https://resend.com/domains 驗證網域，再把 EMAIL_FROM 設成該網域的寄件人",
+    );
+    failure.code = "EMAIL_TEST_MODE";
+    throw failure;
+  }
+  throw new Error(\`寄信失敗：\${error.message}\`);
 }
 `,
 };

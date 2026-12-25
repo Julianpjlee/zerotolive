@@ -243,6 +243,10 @@ describe("實測後補上的說明", () => {
     assert.match(gen.deployMd(pick()), /gh repo create[^]*npx vercel link[^]*npx vercel --prod[^]*Domains/);
     // 有環境變數時，先建立專案、填好變數，再部署。
     assert.match(gen.deployMd(pick("resend")), /npx vercel link[^]*Environment Variables[^]*npx vercel --prod/);
+    // 資料庫可以交給 Vercel 建立；密鑰由指令直接寫進 Vercel，不經過畫面。
+    assert.match(gen.deployMd(mvp), /npx vercel integration add mongodbatlas --no-env-pull[^]*<db_password>[^]*\| npx vercel env add BETTER_AUTH_SECRET --environment production/);
+    assert.match(gen.deployMd(nextauth), /\| npx vercel env add NEXTAUTH_SECRET --environment production/);
+    assert.doesNotMatch(gen.deployMd(simple), /vercel env add|integration add/);
   });
 });
 
@@ -260,6 +264,12 @@ describe("範本網址", () => {
       const links = gen.officialLinks();
       assert.equal(new URL(links.deploy).searchParams.get("repository-url"), "https://github.com/example/site/tree/main/template");
       assert.ok(links.template.includes(`/tree/${SITE.templateRef}/`));
+      // 按鈕只要求兩個值；資料庫交給 Vercel 建立，連線字串不用自己填。
+      const query = new URL(links.deploy).searchParams;
+      assert.equal(query.get("env"), "BETTER_AUTH_SECRET,RESEND_API_KEY");
+      assert.deepEqual(JSON.parse(query.get("stores")), [
+        { type: "integration", integrationSlug: "mongodbatlas", productSlug: "atlas", protocol: "storage" },
+      ]);
       // 範本固定在 commit 編號或版本標籤，不直接跟著分支變動。
       assert.match(SITE.templateRef, /^([0-9a-f]{40}|v\d+\.\d+\.\d+)$/);
       assert.equal(gen.installCommands(mvp).length, 2);
