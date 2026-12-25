@@ -35,7 +35,7 @@ npm run test:browser   # 先建置，再用 Chromium 檢查；第一次需執行
 
 - `url`：網站正式網址
 - `repoUrl`：本專案公開後的 GitHub 網址。填入後，兩個官方按鈕會啟用，安裝指令也會改為從範本開始
-- `templateRef`：使用者會拿到的範本版本，固定在一個 commit 的完整編號，不要指向 `main`。發佈新版範本時：先合併範本的修改，再把這裡改成合併後 `main` 上的 commit 編號（也可以用不會移動的標籤）。注意：從零建立時附給 AI 的檔案（`lib/template-source.js`、付款程式碼）來自網站部署的 `main`，不受這個設定限制，所以修改範本後要盡快更新編號，兩邊才會一致
+- `templateRef`：使用者會拿到的範本版本，固定在一個 commit 的完整編號，不要指向 `main`。發佈新版範本時：先合併範本的修改，再把這裡改成合併後 `main` 上的 commit 編號（也可以用不會移動的標籤）。注意：從零建立時附給 AI 的檔案（`lib/template-source.js`、付款程式碼）來自網站部署的 `main`，不受這個設定限制，所以修改範本後要盡快更新編號，兩邊才會一致。「Deploy with Vercel」按鈕也不受這個設定限制：Vercel 只認分支，所以按鈕一律部署 `main` 最新的範本
 
 公開 Repo 前，請先開啟 GitHub 的兩步驟驗證與 `main` 分支保護。
 

@@ -110,7 +110,7 @@ export function OutputPanel({ selection }) {
         {LINKS.template && (
           <p className="text-sm text-muted-foreground">
             {fits
-              ? "範本內含核心工具，加選功能由 AI 另外安裝。"
+              ? "範本內含核心工具，加選功能由 AI 另外安裝。「Deploy with Vercel」部署的是範本的最新版；「複製給 AI」的安裝指令使用固定版本。"
               : "目前的組合與範本不同，不能直接部署範本，請改用「複製給 AI」。"}
           </p>
         )}

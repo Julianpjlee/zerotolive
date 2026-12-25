@@ -30,7 +30,7 @@ npm run dev
 2. 依 `.env.example` 設定環境變數。正式環境還需要 `RESEND_API_KEY` 與 `EMAIL_FROM`，`BETTER_AUTH_URL` 請留空。
 3. 若使用 Google 登入，在 Google Cloud 加入回呼網址 `https://你的網域/api/auth/callback/google`。
 
-寄信給其他人需要你自己的網域。沒有網域時可以先只用 Google 登入。
+寄信給其他人需要先在 Resend 驗證你自己的網域。還沒驗證時，`EMAIL_FROM` 可以先填 `onboarding@resend.dev` 自己測試，但 Resend 只會寄到你註冊 Resend 帳號的信箱，其他信箱註冊會看到「信件寄送失敗，請稍後再試」。沒有網域時可以先只用 Google 登入。
 
 Vercel Hobby 方案僅限個人非商業用途，收費產品請使用 Pro。
 
