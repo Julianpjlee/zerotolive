@@ -26,6 +26,9 @@ export const FREE_TIER = "免費額度";
 export const NODE_VERSION = "22.12";
 export const CAPACITOR_NODE_VERSION = "24";
 export const RANDOM_SECRET = `node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"`;
+// 產生密鑰後直接寫進 Vercel 的正式環境，不經過畫面與剪貼簿（指令格式依 Vercel CLI 官方文件）。
+export const VERCEL_SECRET = (name) =>
+  `node -e "process.stdout.write(require('crypto').randomBytes(32).toString('base64'))" | npx vercel env add ${name} --environment production`;
 
 const GOOGLE_STEPS = [
   "建立 OAuth 2.0 用戶端，類型選「網頁應用程式」。要先在本機測試時，可以在部署前就建立。",
@@ -130,16 +133,24 @@ export const TOOLS = [
     quota: "M0 免費 512 MB",
     url: "https://www.mongodb.com/docs/atlas/",
     packages: ["mongoose@9", "server-only@0"],
-    env: [["MONGODB_URI", "MongoDB 連線字串，記得換掉 <password>，並在網址加上資料庫名稱，例如 .../my-app?..."]],
+    env: [
+      [
+        "MONGODB_URI",
+        "MongoDB 連線字串。由 Vercel 建立資料庫時會自動填好；自己到 Atlas 建立時，記得把 <db_password> 換成資料庫帳號的密碼。資料庫名稱可以不寫",
+      ],
+    ],
     deploy: {
       title: "建立 MongoDB Atlas 免費資料庫",
-      link: "https://www.mongodb.com/cloud/atlas/register",
+      link: "https://vercel.com/marketplace/mongodbatlas",
       steps: [
-        "註冊後為這個網站建立一個獨立的 Project，再建立 M0 免費叢集。每個 Project 只能有 1 個 M0。",
-        "在 Database Access 建立專用帳號，只給這個資料庫的讀寫權限。",
-        "Vercel 的連線 IP 不固定，需在 Network Access 允許 `0.0.0.0/0`，因此密碼務必使用長隨機字串。",
-        "複製連線字串作為 `MONGODB_URI`：把 `<password>` 換成帳號密碼，並在 `.mongodb.net/` 後面加上資料庫名稱，例如 `.mongodb.net/my-app?`。",
-        "注意：M0 連續 30 天沒有連線會自動暫停。",
+        "有兩種方法，擇一即可。方法一最省事：Vercel 會代為建立 Atlas 帳號、資料庫帳號、開放連線，並自動填好 `MONGODB_URI`，不需要自己處理帳號密碼與連線字串。",
+        "方法一（建議）：先建立 Vercel 專案（見「第一次部署到 Vercel」，先不要部署），再到專案的 Storage 分頁按 Create Database，選 MongoDB Atlas、Free 方案，接受條款後按 Connect。由 AI 執行時，取得同意後依序執行 `npx vercel link` 與 `npx vercel integration add mongodbatlas --no-env-pull`，條款與方案由使用者自己在瀏覽器確認，不要代為同意。",
+        "方法一的本機開發：執行 `npx vercel env pull .env.development.local --yes`，`MONGODB_URI` 會寫進 `.env.development.local`（不會進 Git，也不會蓋掉 `.env.local`）。不要讀取或顯示這個檔案的內容。",
+        "方法二（自己到 Atlas 建立，https://www.mongodb.com/cloud/atlas/register ）：註冊時若 Google 的密碼金鑰卡住，改用信箱加密碼註冊。建立 M0 免費叢集時，畫面會請你建立資料庫帳號：Username 自訂，Password 按 Autogenerate Secure Password 產生後先複製存好。",
+        "方法二：到 Network Access 按 Add IP Address，在 Access List Entry 手動填入 `0.0.0.0/0` 後按 Confirm（畫面不一定有「Allow Access from Anywhere」按鈕）。Vercel 的連線 IP 不固定，所以必須開放全部來源，資料庫密碼務必使用自動產生的長隨機字串。",
+        "方法二：在叢集按 Connect，選 Drivers，複製 `mongodb+srv://` 開頭的連線字串，把 `<db_password>` 整段（含角括號）換成剛才存好的密碼，填到 `MONGODB_URI`。",
+        "連線字串沒有寫資料庫名稱時，網站會自動使用 `app`；預覽版與本機開發會改用 `app-preview`、`app-development`，不會動到正式資料。",
+        "注意：免費叢集連續 30 天沒有連線會自動暫停。用方法一建立的資料庫，帳單與刪除都在 Vercel 管理；移除這個整合會一併刪除資料庫。",
       ],
     },
   },
@@ -223,17 +234,16 @@ export const TOOLS = [
     packages: ["resend@6"],
     env: [
       ["RESEND_API_KEY", "Resend API 金鑰"],
-      ["EMAIL_FROM", "已驗證網域的寄件人，例如 我的網站 <hello@example.com>"],
+      ["EMAIL_FROM", "開放他人註冊時必填：已驗證網域的寄件人，例如 我的網站 <hello@example.com>。留空時使用 Resend 的測試寄件人，只會寄到你註冊 Resend 的信箱"],
     ],
     rules: ["所有信件透過 `lib/email.js` 的單一函式寄出，並檢查回傳的 `error`。"],
     deploy: {
       title: "設定 Resend 寄信",
       link: "https://resend.com/signup",
       steps: [
-        "開放他人註冊前，必須先在 Resend 驗證自己的網域。沒有驗證網域時（`EMAIL_FROM` 用 `onboarding@resend.dev`），Resend 只會寄到你註冊 Resend 帳號的那個信箱，其他信箱註冊會看到「信件寄送失敗，請稍後再試」。",
-        "只想先自己測試：`EMAIL_FROM` 填 `onboarding@resend.dev`，並用 Resend 帳號的信箱註冊。要向使用者說明這只是測試狀態，其他人還不能註冊。",
-        "正式開放：在 Domains 新增你的網域，依畫面設定 DNS 紀錄並等待驗證完成，`EMAIL_FROM` 改填該網域的寄件人。",
-        "建立只有寄信權限的 API Key，填到 `RESEND_API_KEY`。",
+        "註冊後到 API Keys（https://resend.com/api-keys ）按 Create API Key，Permission 選 Sending access，把金鑰填到 `RESEND_API_KEY`。只要這一個值就能開始測試。",
+        "測試階段：`EMAIL_FROM` 留空，網站會使用 Resend 的測試寄件人 `onboarding@resend.dev`。這時 Resend 只會寄到你註冊 Resend 帳號的那個信箱，所以只有你自己能註冊；其他信箱註冊會看到「這個網站還在測試階段，目前只有站長的信箱可以註冊」。要向使用者說明這只是測試狀態。",
+        "正式開放：在 Domains 新增你的網域，依畫面設定 DNS 紀錄並等待驗證完成，再把 `EMAIL_FROM` 設成該網域的寄件人並重新部署。沒有網域時，可以先只用 Google 登入。",
       ],
     },
   },
@@ -713,7 +723,27 @@ export const SIMPLE_PRESET = {
 // 公開範本已內建的組合；選擇符合時，AI 會直接從範本開始。
 export const TEMPLATE_TOOLS = CORE;
 
-export const TEMPLATE_ENV = ["MONGODB_URI", "BETTER_AUTH_SECRET", "RESEND_API_KEY", "EMAIL_FROM"];
+// 「Deploy with Vercel」按鈕要使用者填的變數。MONGODB_URI 由下方的資料庫整合自動填好，EMAIL_FROM 留空時使用測試寄件人。
+export const TEMPLATE_ENV = ["BETTER_AUTH_SECRET", "RESEND_API_KEY"];
+
+// 按鈕會請 Vercel 在部署時一併建立的資料庫（Vercel Marketplace 的 MongoDB Atlas，2026-12 依官方文件查證）。
+export const TEMPLATE_STORES = [
+  { type: "integration", integrationSlug: "mongodbatlas", productSlug: "atlas", protocol: "storage" },
+];
+
+// 網站上「一鍵部署」的步驟說明。
+export const DEPLOY_GUIDE = {
+  title: "一鍵部署怎麼做（約 5 分鐘）",
+  resendUrl: "https://resend.com/api-keys",
+  steps: {
+    secret: "產生登入密鑰。密鑰只在你的瀏覽器裡產生，不會傳到任何地方。",
+    resend: "到 Resend 註冊並建立一組 API Key（Permission 選 Sending access），先複製起來。",
+    deploy:
+      "按「Deploy with Vercel」。Vercel 會請你建立 MongoDB Atlas 資料庫，選 Free 方案並接受條款即可，連線字串會自動填好。接著把上面兩個值貼到 BETTER_AUTH_SECRET 與 RESEND_API_KEY，按 Deploy。",
+    after:
+      "部署完成後，先用你註冊 Resend 的那個信箱註冊試用。要開放其他人註冊，必須先在 Resend 驗證自己的網域，再到 Vercel 設定 EMAIL_FROM。",
+  },
+};
 
 export const PROJECT_DIR = "my-app";
 
@@ -731,7 +761,7 @@ export const BASE_COMMANDS = {
  */
 export const ATTACHED_FILES = {
   always: ["next.config.mjs"],
-  database: ["lib/db/connect.js", "lib/db/guard.js", "tests/guard.test.js"],
+  database: ["lib/db/connect.js", "lib/db/name.js", "lib/db/guard.js", "tests/guard.test.js"],
   auth: [
     "lib/auth.js",
     "lib/auth-client.js",
@@ -843,9 +873,9 @@ export const TEXT = {
     secrets:
       "建立環境變數檔：只有在 `.env.local` 不存在時，才由你從 `.env.example` 複製一份。檔案已存在就不要讀取或修改，請使用者自己補上缺少的變數。第三方服務的密鑰由使用者填寫，可以先留空。",
     authSecret:
-      "剛建立 `.env.local` 時，直接在登入密鑰（`BETTER_AUTH_SECRET` 或 `NEXTAUTH_SECRET`）寫入新產生的隨機字串，不要顯示內容。部署時請使用者另外為 Vercel 產生一組，不要沿用本機的。",
+      "剛建立 `.env.local` 時，直接在登入密鑰（`BETTER_AUTH_SECRET` 或 `NEXTAUTH_SECRET`）寫入新產生的隨機字串，不要顯示內容。部署時另外為 Vercel 產生一組，不要沿用本機的，做法見「部署清單」。",
     database:
-      "請使用者依「部署清單」建立資料庫，並填好 `.env.local` 的 `MONGODB_URI`。還沒填好時可以繼續開發與建置，但需要資料庫的功能都不能用，只能檢查其他頁面；完成後要告訴使用者哪些功能還沒測試。",
+      "請使用者依「部署清單」建立資料庫，先問他要用哪一種方法。選方法一（由 Vercel 建立）時，取得同意後由你執行清單中的指令，使用者只需要在瀏覽器登入 Vercel、接受條款並選 Free 方案；指令失敗時改用方法二。選方法二時，由使用者自己填好 `.env.local` 的 `MONGODB_URI`。還沒完成時可以繼續開發與建置，但需要資料庫的功能都不能用，只能檢查其他頁面；完成後要告訴使用者哪些功能還沒測試。",
     payment: (hosts) =>
       `接好付款功能：先問使用者賣什麼、價格（新台幣整數）、買斷或可用幾天，以及哪些內容要付費，不要自行決定。在 \`next.config.mjs\` 的 \`form-action 'self'\` 後面加上 \`${hosts}\`，否則瀏覽器會擋下付款頁。再依答案修改 \`lib/products.js\`，在頁面放上 \`PayButton\`，並用 \`hasPurchased()\` 保護付費內容。`,
     paymentFiles:

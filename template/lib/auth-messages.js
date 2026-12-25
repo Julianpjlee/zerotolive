@@ -9,6 +9,7 @@ const MESSAGES = {
   INVALID_TOKEN: "連結已失效，請重新申請",
   EMAIL_NOT_CONFIGURED: "網站還沒設定寄信功能，暫時無法使用信箱註冊或重設密碼",
   EMAIL_SEND_FAILED: "信件寄送失敗，請稍後再試",
+  EMAIL_TEST_MODE: "這個網站還在測試階段，目前只有站長的信箱可以註冊",
   INVALID_ORIGIN: "目前的網址與網站設定不符，請改用正式網址，或檢查 BETTER_AUTH_URL",
   AUTH_UNAVAILABLE: "登入服務暫時無法連線，請稍後再試",
 };
