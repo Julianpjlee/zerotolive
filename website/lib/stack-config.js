@@ -15,7 +15,7 @@ export const SITE = {
   templateDir: "template",
   // 使用者會拿到的範本版本，固定在一個 commit（完整的 40 碼編號），main 的變動不會直接影響新使用者。
   // 範本有更新時：先合併範本的修改，再把這裡改成合併後 main 上的 commit 編號。也可以改用不會移動的標籤（例如 v1.0.1）。
-  templateRef: "7ed09d91e24a863b434dbfb7f8baee2e33d3e24a",
+  templateRef: "f93525caa942a27bca533ff74bb0abb166001b72",
   // 免費額度與套件版本的最後查證日期
   verifiedAt: "2026-12-22",
 };
