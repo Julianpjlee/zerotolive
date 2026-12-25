@@ -36,7 +36,7 @@ Next.js 16（App Router、JavaScript）、Tailwind CSS 4、shadcn/ui、MongoDB A
 ## 接手剛部署好的網站
 
 - 首頁 `app/page.js` 是起始畫面，第一步就把它換成使用者的網站首頁，並刪除 `components/start-form.js`、`lib/start-prompt.js` 與 `tests/start-prompt.test.js`。同時把 `app/layout.js` 的標題與說明改成使用者的網站。
-- 會員註冊一開始是關的，因為還不能寄信。網站用不到會員時不要提；需要會員時，新首頁要放上 `/sign-up` 與 `/sign-in` 的連結，並請使用者打開網站的 `/setup` 照步驟做。這些步驟要登入第三方服務，由使用者自己完成。
+- 會員註冊一開始是關的，因為還不能寄信。網站用不到會員時不要提；需要會員時，新首頁要放上 `/sign-up` 與 `/sign-in` 的連結，並請使用者打開網站的 `/setup` 照步驟做。這些步驟要登入第三方服務，由使用者自己完成。`/setup` 顯示找不到頁面，代表已經開好了。
 - 推到 `main` 會直接更新正式網站，所以推之前要先取得使用者同意。
 
 ## 安全標頭

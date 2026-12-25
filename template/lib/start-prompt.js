@@ -1,6 +1,6 @@
 // 起始畫面（app/page.js）給 AI 的指示。只用得到公開的資訊：網站網址與 Repo 名稱。
 const REPO_NAME = /^[\w.-]{1,100}$/;
-export const IDEA_MAX = 300;
+export const IDEA_MAX = 500;
 
 /** Vercel 提供的 Repo 名稱。格式不對就當作沒有，避免把奇怪的內容放進指示。 */
 export function repoName(value = process.env.VERCEL_GIT_REPO_SLUG) {
@@ -20,12 +20,16 @@ export function startPrompt({ idea = "", origin = "", repo = "", membersOpen = f
     "",
     `網站網址：${origin}`,
     `程式碼：${code}`,
+    "你那邊如果還沒有這份程式碼，請先帶我把它接上。需要我的 GitHub 帳號名稱就問我。",
+    "如果你不能直接改程式碼（例如只是聊天視窗），請先告訴我，並教我改用可以改程式碼的工具。",
     "",
     "請這樣做：",
     "1. 先讀 Repo 裡的 AGENTS.md，照裡面的規則做。",
     "2. 我不懂技術。請用簡單的話跟我說，一次只問一件事。",
     "3. 先把首頁（app/page.js）換成我的網站，再一步一步加功能。",
     "4. 推到 main 之前，先跟我說你改了什麼，我同意再推。推上去後 Vercel 會自動更新網站。",
-    ...(membersOpen ? [] : [`5. 會員註冊還沒開。等網站真的需要會員時，再請我打開 ${origin}/setup 照著做。`]),
+    membersOpen
+      ? "5. 會員註冊已經開好了，不用再設定。"
+      : `5. 會員註冊還沒開。等網站真的需要會員時，再請我打開 ${origin}/setup 照著做。`,
   ].join("\n");
 }

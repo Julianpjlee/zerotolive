@@ -19,7 +19,7 @@ export default function HomePage() {
       <p className="text-lg text-muted-foreground">接下來，用一句話說說你想做什麼。</p>
       <StartForm repo={repoName()} membersOpen={open} />
       <p className="text-sm text-muted-foreground">
-        這是起始畫面，AI 改好後會換成你的網站。
+        這一頁是暫時的，AI 改好後會換成你的網站。
         {open && (
           <>
             {" "}

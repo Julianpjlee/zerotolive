@@ -36,6 +36,7 @@ export function StartForm({ repo, membersOpen }) {
         onChange={(event) => {
           setIdea(event.target.value);
           setCopied(false);
+          setManual("");
         }}
         placeholder="例如：幫社團收活動報名的網站"
         className="w-full rounded-md border border-input bg-transparent px-3 py-2 text-base shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring dark:bg-input/30"
@@ -48,7 +49,7 @@ export function StartForm({ repo, membersOpen }) {
           ? "複製好了。貼到 Claude Code、Cursor 等 AI 工具，它會接著幫你做。"
           : manual
             ? "沒辦法自動複製。請自己複製下面這段文字，貼到 AI 工具。"
-            : "還沒想好也可以直接按，AI 會陪你想。"}
+            : "把複製的文字貼到 Claude Code、Cursor 這類 AI 工具，它會幫你改這個網站。還沒想好也可以直接按。"}
       </p>
       {manual && (
         <textarea

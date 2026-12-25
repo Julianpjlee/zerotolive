@@ -12,7 +12,9 @@ describe("起始畫面給 AI 的指示", () => {
   });
 
   it("會員已開放時不提 /setup", () => {
-    assert.ok(!startPrompt({ origin: "https://a.vercel.app", membersOpen: true }).includes("/setup"));
+    const text = startPrompt({ origin: "https://a.vercel.app", membersOpen: true });
+    assert.ok(!text.includes("/setup"));
+    assert.match(text, /會員註冊已經開好了/);
   });
 
   it("沒寫想法時請 AI 先提問", () => {
