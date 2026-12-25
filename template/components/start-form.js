@@ -51,6 +51,13 @@ export function StartForm({ repo, membersOpen }) {
             ? "沒辦法自動複製。請自己複製下面這段文字，貼到 AI 工具。"
             : "把複製的文字貼到 Claude Code、Cursor 這類 AI 工具，它會幫你改這個網站。還沒想好也可以直接按。"}
       </p>
+      <p className="text-sm text-muted-foreground">
+        還沒有這類工具？
+        <a href="https://claude.ai/code" target="_blank" rel="noopener noreferrer" className="underline">
+          Claude Code 網頁版
+        </a>
+        不用安裝，用瀏覽器就能開始。
+      </p>
       {manual && (
         <textarea
           readOnly
