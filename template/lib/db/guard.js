@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { createHash } from "node:crypto";
 import mongoose from "mongoose";
 import { connectDb } from "./connect.js";
 
@@ -9,6 +10,8 @@ import { connectDb } from "./connect.js";
  * 2. guard(Model, session) 會自動把每次讀寫限制在登入者自己的資料。
  * 3. publicReader(Model) 只能讀取符合公開條件的資料，條件寫在 defineModel() 的 publicWhen。
  * 4. updateVerified(Model) 給驗證過簽章的第三方通知更新單筆資料，要先在 defineModel() 設定 verifiedKey。
+ * 5. publicWriter(Model) 讓未登入的訪客新增一筆（預約、留言、聯絡表單），不能讀、改、刪，而且有數量上限；
+ *    要先在 defineModel() 設定 publicWrite。這些資料只有站長能用 ownerInbox(Model, session) 讀取。
  *
  * 執行中的操作會記住自己的範圍；查詢條件沒有包含這個範圍時，一樣會被擋下。
  *
@@ -19,7 +22,17 @@ import { connectDb } from "./connect.js";
 const scopeStorage = (globalThis.__guardScope ??= new AsyncLocalStorage());
 const PUBLIC_WHEN = Symbol.for("guard.publicWhen");
 const VERIFIED_KEY = Symbol.for("guard.verifiedKey");
+const PUBLIC_WRITE = Symbol.for("guard.publicWrite");
 const GUARDED = Symbol.for("guard.guarded");
+// 訪客送出的資料沒有登入者，統一掛在這個固定的擁有者底下。它不是合法的會員 id。
+const PUBLIC_OWNER = "public:inbox";
+const HOUR_MS = 3_600_000;
+const PUBLIC_WRITE_DEFAULTS = { perSenderPerHour: 5, perHour: 100, total: 5000 };
+const PUBLIC_TEXT_MAX = 2000;
+// 訪客資料最多能占用的空間（以最壞情況估算）。免費資料庫只有 512MB，其餘留給會員與其他資料。
+const PUBLIC_BYTES_MAX = 50 * 1024 * 1024;
+const UNSAFE_KEYS = ["__proto__", "constructor", "prototype"];
+const COUNTERS = "guard_counters";
 const INDEX_RETRY = Symbol.for("guard.indexRetry");
 
 const FILTER_HOOKS = [
@@ -96,12 +109,74 @@ function lock(target, names, check) {
   }
 }
 
+// 檢查 publicWrite 的設定。訪客只能填清單裡的欄位，而且每一欄都要有明確的大小上限。
+function publicWriteRules(definition, { fields, ...limits }, publicWhen, verifiedKey) {
+  if (!Array.isArray(fields) || fields.length === 0) throw new GuardError("publicWrite 必須列出訪客可以填的欄位（fields）");
+  let bytes = 200; // 每筆資料固定的開銷：_id、ownerId、時間戳記。
+  for (const field of fields) {
+    const spec = typeof field === "string" && Object.hasOwn(definition, field) ? definition[field] : undefined;
+    const type = spec?.type ?? spec;
+    if (!spec || field === "ownerId" || UNSAFE_KEYS.includes(field)) {
+      throw new GuardError(`publicWrite 的欄位不存在或不可使用：${field}`);
+    }
+    if (type === String) {
+      if (!(Number.isInteger(spec.maxlength) && spec.maxlength >= 1 && spec.maxlength <= PUBLIC_TEXT_MAX)) {
+        throw new GuardError(`訪客可填的文字欄位 ${field} 必須設定 maxlength（直接寫數字，最多 ${PUBLIC_TEXT_MAX}）`);
+      }
+      bytes += spec.maxlength * 3; // maxlength 算的是字數，中文一個字占 3 bytes。
+    } else if (type === Number) {
+      if (!(Number.isFinite(spec.min) && Number.isFinite(spec.max))) {
+        throw new GuardError(`訪客可填的數字欄位 ${field} 必須設定 min 與 max（直接寫數字）`);
+      }
+      bytes += 16;
+    } else if ([Boolean, Date].includes(type)) {
+      bytes += 16;
+    } else {
+      throw new GuardError(`訪客可填的欄位 ${field} 只能是文字、數字、布林或日期`);
+    }
+    bytes += field.length * 3 + 8;
+    // 訪客不能自己把資料變成公開：決定公開與否的欄位要由站長修改。
+    if (publicWhen && Object.hasOwn(publicWhen, field)) throw new GuardError(`${field} 決定資料是否公開，不能讓訪客填`);
+    // 第三方通知靠這個欄位找到資料，訪客不能預先建立指定編號的資料。
+    if (field === verifiedKey) throw new GuardError(`${field} 是 verifiedKey，不能讓訪客填`);
+  }
+  const rules = { fields: [...fields] };
+  for (const [key, fallback] of Object.entries(PUBLIC_WRITE_DEFAULTS)) {
+    const value = limits[key] ?? fallback;
+    const max = key === "total" ? 100_000 : 10_000;
+    if (!Number.isInteger(value) || value < 1 || value > max) throw new GuardError(`publicWrite 的 ${key} 必須是 1 到 ${max} 的整數`);
+    rules[key] = value;
+  }
+  if (rules.perSenderPerHour > rules.perHour) throw new GuardError("publicWrite 的 perSenderPerHour 不能大於 perHour");
+  // 訪客剛送出的資料不能一開始就符合公開條件，否則不必站長審核就公開了。
+  if (publicWhen) {
+    const initial = (field) => {
+      const value = definition[field]?.default;
+      return typeof value === "function" ? value() : value;
+    };
+    if (Object.entries(publicWhen).every(([field, value]) => initial(field) === value)) {
+      throw new GuardError("訪客送出的資料一開始就符合 publicWhen，請把預設值改成不公開");
+    }
+  }
+  const unknown = Object.keys(limits).filter((key) => !Object.hasOwn(PUBLIC_WRITE_DEFAULTS, key));
+  if (unknown.length > 0) throw new GuardError(`publicWrite 沒有這個設定：${unknown.join("、")}`);
+  if (bytes * rules.total > PUBLIC_BYTES_MAX) {
+    throw new GuardError("publicWrite 的欄位長度乘上 total 超過 50MB，請調低 maxlength 或 total");
+  }
+  return rules;
+}
+
 /**
+ * publicWrite：選填，例如 { fields: ["name", "phone"] }。設定後才能用 publicWriter() 讓訪客新增資料。
+ *   可另外調整上限：perSenderPerHour（同一來源每小時，預設 5）、perHour（全站每小時，預設 100）、total（總筆數，預設 5000）。
  * publicWhen：選填，例如 { published: true }。設定後才能用 publicReader() 公開讀取符合條件的資料。
  * verifiedKey：選填，例如 "orderNo"。值不重複的欄位，設定後才能用 updateVerified() 更新。
  */
-export function defineModel(name, definition, { publicWhen, verifiedKey } = {}) {
+export function defineModel(name, definition, { publicWhen, verifiedKey, publicWrite } = {}) {
   if (verifiedKey && !definition[verifiedKey]?.unique) throw new GuardError(`${verifiedKey} 必須設定 unique: true`);
+  // 這個集合是權限層自己的計數器，業務資料不能放進去。
+  if ([name, mongoose.pluralize()?.(name)].includes(COUNTERS)) throw new GuardError(`model 不能取名為 ${name}`);
+  const writeRules = publicWrite && publicWriteRules(definition, publicWrite, publicWhen, verifiedKey);
   if (mongoose.models[name] && process.env.NODE_ENV === "production") return mongoose.models[name];
 
   const schema = new mongoose.Schema(
@@ -128,6 +203,7 @@ export function defineModel(name, definition, { publicWhen, verifiedKey } = {}) 
   Model[GUARDED] = true;
   Model[PUBLIC_WHEN] = publicWhen;
   Model[VERIFIED_KEY] = verifiedKey;
+  Model[PUBLIC_WRITE] = writeRules;
   lock(Model, BLOCKED_STATICS, () => {
     throw directAccess();
   });
@@ -148,7 +224,7 @@ const isPlain = (value) =>
 function plainFields(input, { allowArray = false } = {}) {
   const output = {};
   for (const [key, value] of Object.entries(input ?? {})) {
-    if (key.startsWith("$") || key.includes(".")) throw new GuardError(`不允許的欄位：${key}`);
+    if (key.startsWith("$") || key.includes(".") || UNSAFE_KEYS.includes(key)) throw new GuardError(`不允許的欄位：${key}`);
     if (key === "ownerId" || key === "_id") throw new GuardError(`不可指定 ${key}`);
     if (!isPlain(value) && !(allowArray && Array.isArray(value) && value.every(isPlain))) {
       throw new GuardError(`欄位 ${key} 只接受單純的值`);
@@ -278,7 +354,7 @@ function reader(Model, scope, projection) {
 export function guard(Model, session) {
   assertGuarded(Model);
   const ownerId = session?.user?.id;
-  if (typeof ownerId !== "string" || !ownerId) throw new GuardError("尚未登入");
+  if (typeof ownerId !== "string" || !ownerId || ownerId === PUBLIC_OWNER) throw new GuardError("尚未登入");
 
   const scope = { ownerId };
   const { run, methods } = reader(Model, scope);
@@ -353,4 +429,158 @@ export async function updateVerified(Model, match, data) {
   await ready(Model);
   const result = await scopeStorage.run(scope, () => Model.updateOne(scope, { $set }, { runValidators: true }).exec());
   return result.matchedCount === 1;
+}
+
+// 站長的信箱寫在環境變數 OWNER_EMAILS（多個用逗號分開）。沒有設定時，沒有人是站長。
+// 信箱必須已經驗證，否則別人可以用站長的信箱註冊一個還沒驗證的帳號來冒充。
+// 只接受一般的英數符號：有些特殊字母轉成小寫後會變成英文字母，不能讓它們冒充。
+export function isOwner(session) {
+  const email = session?.user?.email;
+  if (typeof email !== "string" || session.user.emailVerified !== true) return false;
+  if (!/^[\x21-\x7e]+$/.test(email)) return false;
+  const owners = (process.env.OWNER_EMAILS ?? "")
+    .split(",")
+    .map((value) => value.trim().toLowerCase())
+    .filter(Boolean);
+  return owners.includes(email.toLowerCase());
+}
+
+// IPv6 的使用者通常拿到一整段位址（/64），換位址不用成本，所以同一段視為同一個來源。
+function senderGroup(sender) {
+  if (!sender.includes(":") || sender.includes(".")) return sender;
+  const [head, tail = ""] = sender.toLowerCase().split("::");
+  const left = head ? head.split(":") : [];
+  const right = tail ? tail.split(":") : [];
+  const groups = sender.includes("::")
+    ? [...left, ...Array(Math.max(8 - left.length - right.length, 0)).fill("0"), ...right]
+    : left;
+  return `${groups.slice(0, 4).map((group) => group.replace(/^0+(?=.)/, "")).join(":")}::/64`;
+}
+
+// 權限層自己的計數器，只記「這個小時用了幾個名額」，不是業務資料。
+// 兩小時後由資料庫自動清除，所以來源的雜湊不會長期保存。
+let countersReady;
+async function counterCollection() {
+  const collection = mongoose.connection.collection(COUNTERS);
+  countersReady ??= collection.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }).catch((error) => {
+    countersReady = undefined;
+    throw error;
+  });
+  await countersReady;
+  return collection;
+}
+
+/**
+ * 讓未登入的訪客新增一筆資料，例如預約、留言、聯絡表單。只能新增，不能讀取、修改或刪除。
+ * sender 是分辨來源用的字串，請傳入 lib/sender.js 的 senderAddress()。
+ *
+ * create() 回傳 { ok: true }，或 { ok: false, reason }：
+ *   "invalid"   內容不符合欄位規則（必填、長度、格式）
+ *   "sender"    同一來源這個小時送太多次
+ *   "busy"      全站這個小時收到太多筆
+ *   "full"      總筆數已滿，站長要先刪除舊資料
+ *   "duplicate" unique 欄位的值已經有人用了（例如同一個時段）
+ * 傳入清單以外的欄位，或不是單純的值，會直接拋錯。
+ *
+ * 做法是先拿名額、再新增：被擋下的請求不會寫入資料，也不會占用別人的名額。
+ * 只要內容合規則就會用掉一個名額，重複的值也算，所以沒辦法用它不限次數地試探哪些值已經存在。
+ * 已知限制：有人換很多來源時，可以把全站每小時的名額用完，其他訪客要等下一個小時；資料庫不會被塞滿。
+ */
+export function publicWriter(Model, { sender } = {}) {
+  assertGuarded(Model);
+  const rules = Model[PUBLIC_WRITE];
+  if (!rules) throw new GuardError("這個 model 沒有設定 publicWrite，不能讓訪客新增");
+  if (typeof sender !== "string" || !sender) throw new GuardError("publicWriter() 需要 sender");
+
+  const scope = { ownerId: PUBLIC_OWNER };
+  return {
+    create: async (data) => {
+      const fields = plainFields(data);
+      for (const key of Object.keys(fields)) {
+        if (!rules.fields.includes(key)) throw new GuardError(`訪客不可填寫欄位：${key}`);
+      }
+      const hour = Math.floor(Date.now() / HOUR_MS);
+      const prefix = `${Model.modelName}|${hour}`;
+      const senderKey = createHash("sha256").update(`${prefix}|${senderGroup(sender)}`).digest("hex").slice(0, 32);
+
+      await ready(Model);
+      return scopeStorage.run(scope, async () => {
+        // 1. 先檢查內容。不合規則的不占名額，也不寫入資料庫。
+        const doc = new Model({ ...fields, ...scope });
+        try {
+          await doc.validate();
+        } catch (error) {
+          if (error?.name === "ValidationError") return { ok: false, reason: "invalid" };
+          throw error;
+        }
+
+        // 2. 拿名額。「加一並讀回」在資料庫裡一次完成，同時送出很多筆也不會多放。
+        const counters = await counterCollection();
+        const expiresAt = new Date((hour + 2) * HOUR_MS);
+        const take = async (_id) => {
+          const counter = await counters.findOneAndUpdate(
+            { _id },
+            { $inc: { n: 1 }, $setOnInsert: { expiresAt } },
+            { upsert: true, returnDocument: "after" },
+          );
+          return counter.n;
+        };
+        // 全站已滿時不再替新的來源建立計數器，計數器的數量大約不超過 perHour 加上同時送出的請求數。
+        const used = await counters.findOne({ _id: `${prefix}|all` });
+        if ((used?.n ?? 0) >= rules.perHour) return { ok: false, reason: "busy" };
+        if ((await take(`${prefix}|from|${senderKey}`)) > rules.perSenderPerHour) return { ok: false, reason: "sender" };
+        if ((await take(`${prefix}|all`)) > rules.perHour) return { ok: false, reason: "busy" };
+        if ((await Model.countDocuments(scope).exec()) >= rules.total) return { ok: false, reason: "full" };
+
+        // 3. 拿到名額才新增。之後任何一步出錯，都把剛新增的那一筆刪掉。
+        let created;
+        try {
+          created = await doc.save();
+          if ((await Model.countDocuments(scope).exec()) > rules.total) {
+            await Model.deleteOne({ _id: created._id, ...scope }).exec();
+            return { ok: false, reason: "full" };
+          }
+          return { ok: true };
+        } catch (error) {
+          if (created) await Model.deleteOne({ _id: created._id, ...scope }).exec().catch(() => {});
+          if (error?.code === 11000) return { ok: false, reason: "duplicate" };
+          throw error;
+        }
+      });
+    },
+  };
+}
+
+// 給站長讀取、處理訪客送出的資料。不是站長會拋錯，頁面請先用 isOwner(session) 判斷。
+// list()、listPage()、get()、count() 的用法與 guard() 相同；update() 與 remove() 一次處理一筆。
+export function ownerInbox(Model, session) {
+  assertGuarded(Model);
+  if (!Model[PUBLIC_WRITE]) throw new GuardError("這個 model 沒有設定 publicWrite");
+  if (!isOwner(session)) throw new GuardError("只有站長可以讀取訪客送出的資料");
+
+  const scope = { ownerId: PUBLIC_OWNER };
+  const { run, methods } = reader(Model, scope, { ownerId: 0 });
+  return {
+    ...methods,
+    update: async (id, data) => {
+      const byId = idFilter(id);
+      const $set = plainFields(data);
+      if (!byId) return null;
+      return run(() =>
+        Model.findOneAndUpdate(
+          { ...byId, ...scope },
+          { $set },
+          { returnDocument: "after", runValidators: true, projection: { ownerId: 0 } },
+        )
+          .lean()
+          .exec(),
+      );
+    },
+    remove: async (id) => {
+      const byId = idFilter(id);
+      if (!byId) return false;
+      const result = await run(() => Model.deleteOne({ ...byId, ...scope }).exec());
+      return result.deletedCount === 1;
+    },
+  };
 }

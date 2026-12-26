@@ -62,6 +62,8 @@ Vercel Hobby 方案僅限個人非商業用途，收費產品請使用 Pro。
 
 公開頁面使用 `publicReader()` 讀取前，先執行 `await connection()`（從 `next/server` 匯入），內容才會即時更新。
 
+訪客不登入就要送出資料（預約、留言、聯絡表單）時，用 `publicWriter()`：只能新增，並有每小時與總筆數上限。這些資料只有信箱列在 `OWNER_EMAILS` 的站長能用 `ownerInbox()` 讀取。做法見 `AGENTS.md` 的「訪客送出資料」。網站前面另外放了代理服務（例如 Cloudflare）時，所有訪客可能被當成同一個來源，共用每小時的名額。
+
 ## 測試
 
 ```bash

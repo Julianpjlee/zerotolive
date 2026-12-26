@@ -757,7 +757,7 @@ export const BASE_COMMANDS = {
  */
 export const ATTACHED_FILES = {
   always: ["next.config.mjs"],
-  database: ["lib/db/connect.js", "lib/db/name.js", "lib/db/guard.js", "tests/guard.test.js"],
+  database: ["lib/db/connect.js", "lib/db/name.js", "lib/db/guard.js", "lib/sender.js", "tests/guard.test.js"],
   auth: [
     "lib/auth.js",
     "lib/auth-secret.js",
@@ -802,7 +802,8 @@ export const TEXT = {
     "業務資料的 model 一律用 `lib/db/guard.js` 的 `defineModel()` 建立，放在 `lib/db/models/`。",
     "讀寫一律透過 `guard(Model, session)`。權限層會自動加上擁有者條件，直接呼叫 model 會拋錯。",
     "`list()` 一次最多 100 筆。算筆數用 `count()`，算合計用 `sum()`，需要更多資料用 `listPage()`。",
-    "需要公開讀取（例如已發佈的文章或課程介紹）時，在 `defineModel()` 設定 `publicWhen`，再用 `publicReader(Model)` 讀取。讀取前先執行 `await connection()`（從 `next/server` 匯入），否則沒有密鑰時無法建置，內容也會停在部署當下。不要公開寫入。",
+    "需要公開讀取（例如已發佈的文章或課程介紹）時，在 `defineModel()` 設定 `publicWhen`，再用 `publicReader(Model)` 讀取。讀取前先執行 `await connection()`（從 `next/server` 匯入），否則沒有密鑰時無法建置，內容也會停在部署當下。",
+    "不要公開寫入。唯一的例外是訪客不登入就要送出資料（預約、留言、聯絡表單）：在 `defineModel()` 設定 `publicWrite: { fields: [...] }`（文字欄位要有 `maxlength`，最多 2000，數字欄位要有 `min`、`max`；這個 model 不要再用 `guard()` 讓會員寫入），只用 Server Action、驗證輸入後呼叫 `publicWriter(Model, { sender: await senderAddress() }).create(data)`（`senderAddress` 來自 `lib/sender.js`；只傳 `fields` 列出的欄位，多的欄位會拋錯），並依回傳的 `reason`（`invalid`、`duplicate`、`sender`、`busy`、`full`）顯示訊息。訪客可填的 `unique` 欄位只能是可以公開的值（例如時段），不要用信箱或電話。不要寄信到訪客填的信箱，預設也不要每一筆都寄通知信給站長。這些資料只有站長能用 `ownerInbox(Model, session)` 讀取；站長是信箱已驗證、且列在環境變數 `OWNER_EMAILS` 的會員，頁面先用 `isOwner(session)` 判斷（session 沒有 `user.emailVerified === true` 時一律不是站長；使用 NextAuth 時，要在 `jwt` callback 存下 Google 回報的 `email_verified`，再於 `session` callback 填入 `session.user.emailVerified`）。訪客填的內容一律當成純文字顯示。",
     "`publicReader()` 不會回傳擁有者。需要顯示作者時，在資料中另存使用者同意公開的顯示名稱。",
     "`create()` 與 `update()` 只接受單純的值與單純值的陣列；巢狀物件請拆成多個欄位或另一個 model。",
     "付費內容不要設定 `publicWhen`。由頁面或 Server Action 先在伺服器確認購買紀錄，通過後才透過權限層讀取，並補測試。",
@@ -817,7 +818,7 @@ export const TEXT = {
   ],
 
   dataRulesWithoutAuth:
-    "目前沒有選擇會員登入，權限層會拒絕所有未登入的讀寫。需要公開讀取時使用 `publicReader(Model)`。訪客確實需要送出資料（例如聯絡表單）時，在權限層新增一個只能新增、不能讀取的具名方法，逐欄驗證並限流，也要補測試；不要開放其他匿名寫入。",
+    "目前沒有選擇會員登入，權限層會拒絕所有未登入的讀寫。需要公開讀取時使用 `publicReader(Model)`。訪客確實需要送出資料（例如聯絡表單）時，在 `defineModel()` 設定 `publicWrite`，再用 `publicWriter(Model, { sender: await senderAddress() }).create(data)` 新增；它只能新增、不能讀取，並有數量上限。這些資料要有會員登入、且信箱列在 `OWNER_EMAILS` 的站長才能用 `ownerInbox()` 讀取，所以沒有登入功能時只能到資料庫後台查看。不要開放其他匿名寫入。",
 
   templateAgents: "範本已包含完整的 `AGENTS.md`，不需要另外加入。",
   templateEnv: "# 範本已包含完整的 .env.example，不需要另外加入。",
