@@ -6,6 +6,10 @@
 //   所以輸出的像素和原檔完全一樣，只是少了附加資料。
 // - 留下來的只有解碼需要的段落；拍攝地點（GPS）、手機型號、縮圖、XMP、IPTC、註解全部拿掉。
 //   JPEG 的方向（直拍、橫拍）另外讀出來，再寫回一段「只有方向」的 EXIF，照片才不會倒過來。
+// - 色彩描述檔（ICC）會影響顏色，所以留著，但它本身也能夾帶文字（描述、版權、製作軟體）：
+//   所以這裡說的是「拿掉拍攝地點、裝置等隱藏資訊」，不是「所有附加資料」。描述檔只留看起來是真的、
+//   而且不超過 ICC_MAX 的；不合的整份丟掉（照片照收，顏色用預設的 sRGB）。
+//   PNG 描述檔的「名稱」欄位改成固定的字；用不到的調色盤（全彩 PNG 的 PLTE）、沒有宣告的 WebP 透明資料也丟掉。
 //
 // 回傳 { ok: true, type, width, height, bytes } 或 { ok: false, reason }：
 //   type 不是認得的格式（或是不支援的變體，例如動畫 WebP、CMYK JPEG）
@@ -13,8 +17,12 @@
 //   trailing 圖片結束之後還有資料
 //   dimensions 邊長太大或太小
 
-export const SIDE_MAX = 8000;
+export const SIDE_MAX = 6000;
 export const SIDE_MIN = 200;
+// 寬乘高的上限（2400 萬像素，6000×4000）。我們不解碼像素，這是替訪客的瀏覽器擋「檔案很小、解開很大」的圖。
+export const PIXELS_MAX = 24_000_000;
+// 色彩描述檔最大多少。常見的 sRGB、Display P3 都只有幾 KB；大的多半是印刷用的，網頁用不到。
+export const ICC_MAX = 128 * 1024;
 
 const fail = (reason) => ({ ok: false, reason });
 
@@ -43,9 +51,14 @@ function join(parts) {
 }
 
 const sized = (type, width, height, parts) =>
-  width < SIDE_MIN || height < SIDE_MIN || width > SIDE_MAX || height > SIDE_MAX
+  width < SIDE_MIN || height < SIDE_MIN || width > SIDE_MAX || height > SIDE_MAX || width * height > PIXELS_MAX
     ? fail("dimensions")
     : { ok: true, type, width, height, bytes: join(parts) };
+
+// 色彩描述檔的開頭 128 個位元組是固定格式：前 4 個位元組是整份的長度，第 36 個位元組起是 "acsp"。
+// bytes 從 start 開始是描述檔，size 是整份的長度（可以分散在好幾段，所以只要求開頭這一段至少有 128 個位元組）。
+const validProfile = (bytes, start, available, size) =>
+  available >= 128 && size >= 128 && size <= ICC_MAX && u32(bytes, start) === size && starts(bytes, start + 36, "acsp");
 
 export function inspect(bytes) {
   if (!(bytes instanceof Uint8Array) || bytes.length < 16) return fail("type");
@@ -143,7 +156,8 @@ function jpeg(bytes) {
   let height = 0;
   let components = 0;
   let scans = 0;
-  let iccChunks = 0;
+  // 色彩描述檔的每一段：{ part（在 parts 裡的物件）, start, end（內容在原檔的位置）, index, total }。最後一起檢查。
+  const icc = [];
   let segments = 0;
   let offset = 2;
 
@@ -188,8 +202,8 @@ function jpeg(bytes) {
       // APP2：色彩描述檔（ICC）留著，顏色才會對；MPF（附加的第二張圖）等其他的丟掉。
       // 一份描述檔最多拆成 255 段，每段開頭是「第幾段／共幾段」。
       if (!scans && length >= 16 && starts(bytes, start, "ICC_PROFILE\0")) {
-        iccChunks += 1;
-        if (iccChunks > 255) return fail("broken");
+        if (icc.length >= 255) return fail("broken");
+        icc.push({ part: whole, start: start + 14, end: next, index: bytes[start + 12], total: bytes[start + 13] });
         parts.push(whole);
       }
     } else if (marker === 0xee) {
@@ -247,6 +261,23 @@ function jpeg(bytes) {
     }
   }
 
+  // 色彩描述檔：段數要和每一段自己寫的「共幾段」一樣、編號 1 到 n 各出現一次、總長度和開頭寫的一樣。
+  // 不合就整份丟掉，照片照收。
+  if (icc.length) {
+    const order = new Array(icc.length + 1);
+    let size = 0;
+    let fine = true;
+    for (const chunk of icc) {
+      if (chunk.total !== icc.length || chunk.index < 1 || chunk.index > icc.length || order[chunk.index]) fine = false;
+      else order[chunk.index] = chunk;
+      size += chunk.end - chunk.start;
+    }
+    fine = fine && validProfile(bytes, order[1].start, order[1].end - order[1].start, size);
+    if (!fine) {
+      const drop = new Set(icc.map((chunk) => chunk.part));
+      for (let index = parts.length - 1; index > 0; index -= 1) if (drop.has(parts[index])) parts.splice(index, 1);
+    }
+  }
   if (orientation > 1) parts.splice(exifAt, 0, orientationSegment(orientation));
   return sized("image/jpeg", width, height, parts);
 }
@@ -276,6 +307,28 @@ const PNG_DEPTHS = { 0: [1, 2, 4, 8, 16], 2: [8, 16], 3: [1, 2, 4, 8], 4: [8, 16
 // 1.5 MB 的照片切成 2 KB 一塊也不到一千塊；多到不合理的不收。
 const PNG_CHUNKS_MAX = 4096;
 
+// PNG 的色彩描述檔區塊：名稱（1–79 個字）、0、壓縮方式（只有 0）、zlib 壓縮過的描述檔。
+// 名稱是寫檔的軟體自己填的字（可以是任何文字），改成固定的 "icc"；內容是壓縮過的，這裡不解開，
+// 只檢查格式與大小。不合就回傳 null（整個區塊丟掉，照片照收）。
+const PNG_PROFILE_NAME = [0x69, 0x63, 0x63];
+function pngProfile(bytes, start, length) {
+  const end = start + length;
+  let zero = start;
+  while (zero < end && zero - start < 80 && bytes[zero] !== 0) zero += 1;
+  const packed = end - zero - 2;
+  if (zero === start || zero - start > 79 || zero + 2 >= end || bytes[zero] !== 0 || bytes[zero + 1] !== 0) return null;
+  if (packed < 8 || packed > ICC_MAX) return null;
+  if ((bytes[zero + 2] & 15) !== 8 || ((bytes[zero + 2] << 8) | bytes[zero + 3]) % 31 !== 0) return null;
+  const body = PNG_PROFILE_NAME.length + 2 + packed;
+  const out = new Uint8Array(12 + body);
+  out.set([body >>> 24, (body >>> 16) & 255, (body >>> 8) & 255, body & 255, 0x69, 0x43, 0x43, 0x50]);
+  out.set(PNG_PROFILE_NAME, 8);
+  out.set(bytes.subarray(zero + 2, end), 8 + PNG_PROFILE_NAME.length + 2);
+  const crc = crc32(out, 4, 8 + body);
+  out.set([crc >>> 24, (crc >>> 16) & 255, (crc >>> 8) & 255, crc & 255], 8 + body);
+  return out;
+}
+
 function png(bytes) {
   const end = bytes.length;
   const parts = [bytes.subarray(0, 8)];
@@ -301,7 +354,9 @@ function png(bytes) {
     // 檢查碼只驗「會留下來、而且不是影像資料」的區塊（IHDR、IEND、調色盤、色彩描述檔……）。
     // 影像資料佔了檔案的絕大部分，不算它是為了省 CPU（壞掉的話瀏覽器自己會顯示不出來，不影響安全）；
     // 要丟掉的區塊反正不會出現在輸出裡，也不用算。
-    const kept = offset === 8 || name === "IEND" || PNG_KEEP.has(name);
+    // 全彩的 PNG（色彩類型 2、6）不需要調色盤，那只是「建議用色」，丟掉（也就不必驗）。
+    const palette = name === "PLTE" && (color === 2 || color === 6) && offset !== 8;
+    const kept = offset === 8 || name === "IEND" || (PNG_KEEP.has(name) && !palette);
     if (kept && crc32(bytes, offset + 4, start + length) !== u32(bytes, start + length)) return fail("broken");
 
     if (offset === 8) {
@@ -331,14 +386,19 @@ function png(bytes) {
       break;
     } else {
       if (data === 1) data = 2;
-      if (PNG_KEEP.has(name)) {
+      if (palette) {
+        // 丟掉。
+      } else if (PNG_KEEP.has(name)) {
         // 這幾種都必須在影像資料之前，而且不能重複。
         if (data || seen.has(name)) return fail("broken");
         if (name === "PLTE" && (length % 3 !== 0 || length > 768 || !length || color === 0 || color === 4)) return fail("broken");
         if (name === "tRNS" && ((color === 3 && !seen.has("PLTE")) || color === 4 || color === 6)) return fail("broken");
         if ((name === "gAMA" && length !== 4) || (name === "cHRM" && length !== 32) || (name === "sRGB" && length !== 1) || (name === "pHYs" && length !== 9)) return fail("broken");
         seen.add(name);
-        parts.push(whole);
+        if (name === "iCCP") {
+          const profile = pngProfile(bytes, start, length);
+          if (profile) parts.push(profile);
+        } else parts.push(whole);
       }
       // 其他的（tEXt、zTXt、iTXt、eXIf、tIME、動畫、不認得的）：丟掉。
     }
@@ -380,6 +440,7 @@ function webp(bytes) {
   let offset = 12;
   let extended = null;
   let icc = null;
+  let iccSeen = false;
   let alpha = null;
   let image = null;
   let size = null;
@@ -415,8 +476,10 @@ function webp(bytes) {
       // 簡單格式只有一個影像區塊，前面不會有別的。
       if (first) return fail("broken");
     } else if (name === "ICCP") {
-      if (icc || image) return fail("broken");
-      icc = whole;
+      if (iccSeen || image) return fail("broken");
+      iccSeen = true;
+      // 不像真的描述檔就丟掉，照片照收。
+      if (validProfile(bytes, start, length, length)) icc = whole;
     } else if (name === "ALPH") {
       if (alpha || image) return fail("broken");
       alpha = whole;
@@ -431,6 +494,8 @@ function webp(bytes) {
   if (extended) {
     // 延伸格式：畫布要和影像一樣大。標頭重寫：只留「有色彩描述檔」「有透明」兩個記號，EXIF、XMP 的記號清掉。
     if (extended.width !== size.width || extended.height !== size.height) return fail("broken");
+    // 透明資料只有在標頭說「有透明」時才留；沒有宣告的不會被拿來顯示，只是一塊沒人看的資料。
+    if (!(extended.flags & WEBP_ALPHA)) alpha = null;
     const header = new Uint8Array(18);
     header.set(bytes.subarray(12, 20));
     header[8] = (icc ? WEBP_ICC : 0) | (extended.flags & WEBP_ALPHA);

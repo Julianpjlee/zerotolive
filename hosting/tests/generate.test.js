@@ -16,11 +16,12 @@ import {
   MODELS,
   parseObject,
   proposeEdit,
+  quoteFrom,
   RAW_MAX,
   systemPrompt,
 } from "../src/ai.js";
 import { normalize, TEMPLATES } from "../src/content.js";
-import { fallback, generate, RULES, samples } from "../src/generate.js";
+import { fallback, generate, INFO_MAX, RULES, samples } from "../src/generate.js";
 import { contactLike, makeSource, simplifiedChars, violations } from "../src/grounding.js";
 import { ICONS } from "../src/icons.js";
 import { STOCK } from "../src/stock.js";
@@ -147,6 +148,33 @@ describe("generate()：有 env.AI 時呼叫 AI", () => {
       { label: "聯絡方式", value: fields.contact },
     ]);
     assert.deepEqual(content.missing, []);
+  });
+
+  it("客戶自己填的地址、時間、聯絡方式不會被模型或範例寫的資訊列擠掉", async () => {
+    // normalize() 最多留 INFO_MAX 列；這個數字要和 src/content.js 一樣。
+    const many = Array.from({ length: 10 }, (_, index) => ({ label: `欄${index}`, value: "值" }));
+    assert.equal(normalize({ name: "店", hero: { headline: ["店"] }, info: many }).info.length, INFO_MAX);
+    // 模型寫了六列（都是客戶的原文，通過檢查），客戶另外填了三個欄位。
+    const prompt = "阿明雞排，在逢甲夜市賣雞排和甜不辣，週二公休，現炸，不加味精，可以切塊，可以不辣";
+    const rows = [["公休日", "週二"], ["做法", "現炸"], ["調味", "不加味精"], ["切法", "可以切塊"], ["辣度", "可以不辣"], ["品項", "雞排和甜不辣"]].map(([label, value]) => ({ label, value }));
+    const fields = { contact: "0912-345-678", address: "台中市西屯區文華路 100 號", hours: "17:00–24:00" };
+    const own = [{ label: "地址", value: fields.address }, { label: "營業時間", value: fields.hours }, { label: "聯絡方式", value: fields.contact }];
+    const run = async (extra) => (await generate({ AI: fakeAI(chat(good({ info: rows }))) }, { prompt, ...extra })).content.info;
+    assert.deepEqual(await run({}), rows);
+    // 三個都填：模型的只留前三列，客戶的三列都在，而且在最後。
+    assert.deepEqual(await run(fields), [...rows.slice(0, 3), ...own]);
+    assert.deepEqual(await run({ contact: fields.contact }), [...rows.slice(0, 5), own[2]]);
+    assert.deepEqual(await run({ address: fields.address, hours: fields.hours }), [...rows.slice(0, 4), own[0], own[1]]);
+    // 模型塞了空的、壞掉的列：不會佔掉位置。
+    const junk = [{ label: "", value: "" }, null, { label: "公休日" }, ...rows];
+    const messy = (await generate({ AI: fakeAI(chat(good({ info: junk }))) }, { prompt, ...fields })).content.info;
+    assert.deepEqual(messy, [...rows.slice(0, 3), ...own]);
+    // 沒有 AI 時（範例、只用客戶的字）也一樣：客戶的三列都在。
+    for (const text of ["巷子裡的咖啡店", "到府居家清潔", "我是接案插畫師", "阿明的店"]) {
+      const { content } = await generate({}, { prompt: text, ...fields });
+      assert.deepEqual(content.info.slice(-3).map((row) => row.value), [fields.address, fields.hours, fields.contact], text);
+      assert.ok(content.info.length <= INFO_MAX);
+    }
   });
 
   it("包在 ```json 裡、前後有字、舊格式的 { response }，或已經是物件，都讀得出來", async () => {
@@ -400,6 +428,70 @@ describe("不相信模型：客戶沒寫過的事實都拿掉", () => {
     assert.deepEqual(violations("0912-345-678", source, { allowContact: true }), []);
   });
 
+  it("violations()：像網址的字、外文的詞、沒有冒號的帳號、中文數字寫的電話與價錢", () => {
+    const source = makeSource("小巷咖啡 Alley Coffee，在台南巷子裡賣手沖咖啡和自己烤的司康，週一公休，一杯一百二");
+    const ok = (text) => assert.deepEqual(violations(text, source), [], text);
+    const bad = (text) => assert.ok(violations(text, source).length > 0, text);
+    // 一般的文案：都要留得住。
+    for (const text of [
+      "轉進巷子，慢慢喝一杯。",
+      "司康是店裡自己烤的。",
+      "用的是自己烘的豆子，一杯一杯手沖。",
+      "找一天，來坐一下。",
+      "歡迎用 LINE 或 IG 找我們。",
+      "店裡有 WiFi，可以坐一下。",
+      "寫 Email 給我們也可以。",
+      "OK，就這樣。",
+      "Alley Coffee 開在台南的巷子裡。",
+      "ALLEY COFFEE",
+      "原價一杯也沒關係",
+      "賴小姐的咖啡店",
+      "一杯一百二",
+      "把想說的話，畫成一張圖。",
+      "打掃交給我們，你把時間留給自己和家人。",
+      "週一公休。其他時候都在。",
+    ]) ok(text);
+    // 像網址的字：點寫成別的樣子也一樣；別的結尾也一樣。
+    for (const text of ["官網 alleycafe.coffee", "alleycafe。tw", "alleycafe[.]com", "alleycafe(.)com", "alleycafe dot com", "alleycafe .xyz", "alleycafe．store", "到 bit.ly 看"]) bad(text);
+    // 客戶沒寫過的外文詞（三個字母以上），包含長得像英文的別種字母。
+    for (const text of ["Best coffee in town", "手沖咖啡 premium", "Alley Roasters", "用 PayPal 付款", "\u0440\u0430ypal", "café latte"]) bad(text);
+    // 沒有冒號的帳號。
+    for (const text of ["加賴 abc123", "加LINE abc_123", "LINE ID alleyshop", "LINE alleyshop", "IG alley.coffee", "IG @alleycoffee", "tg alley_bot", "FB alleycoffee", "賴 alley123", "微信 alley123"]) {
+      bad(text);
+      assert.equal(contactLike(text), "帳號或 Email", text);
+    }
+    // 「LINE」「IG」後面接中文，或是功能的名稱：不是帳號。
+    for (const text of ["用 LINE 或 IG 找我們", "LINE 官方帳號", "IG 上有新品", "賴小姐", "可以用 LINE Pay", "我們會加賴通知"]) assert.equal(contactLike(text), "", text);
+    // 中文數字寫的電話：連續七個以上，中間有空白、連字號，或和阿拉伯數字混著寫都算。
+    for (const text of ["電話零九一二三四五六七八", "零九一二 三四五 六七八", "〇九一二－三四五－六七八", "09一二345六七八", "壹貳參肆伍陸柒"]) {
+      bad(text);
+      assert.equal(contactLike(text), "電話", text);
+    }
+    for (const text of ["三百五十萬", "一二三四五六", "二〇二六年十二月"]) assert.equal(contactLike(text), "", text);
+    // 沒有單位的價錢。
+    for (const text of ["特價三百", "售價 五十", "一杯價八十", "NT三百", "NT$ 八十", "NTD 兩百", "$三百", "一杯三百元"]) bad(text);
+    ok("一杯一百二");
+    // 客戶自己寫過的網域可以當文字出現（永遠不會變成連結）。
+    const own = makeSource("我的作品放在 alley.studio，歡迎看看");
+    assert.deepEqual(violations("作品放在 alley.studio", own), []);
+    assert.ok(violations("作品放在 alley.studios.cc", own).length > 0);
+  });
+
+  it("模型寫的文案帶著這些字：整欄拿掉", async () => {
+    const prompt = "小巷咖啡，在台南巷子裡賣手沖咖啡和司康";
+    const base = { template: "food", palette: "forest", name: "小巷咖啡", hero: { headline: ["小巷咖啡"], lead: "" }, items: { title: "", list: [{ name: "手沖咖啡" }, { name: "司康" }] }, info: [], missing: [] };
+    for (const lead of ["訂位請上 alleycafe。tw", "加賴 alley123 訂位", "Best coffee in Tainan", "電話零九一二三四五六七八", "手沖咖啡特價八十"]) {
+      const { content, ai } = await generate({ AI: fakeAI(chat(JSON.stringify({ ...base, hero: { ...base.hero, lead }, tagline: lead, story: { title: "", quote: [], text: lead } }))) }, { prompt });
+      assert.deepEqual([content.hero.lead, content.tagline, content.story.text], ["", "", ""], lead);
+      assert.ok(ai.removed.length >= 3, lead);
+      assert.ok(!publicCopy(content).includes(lead), lead);
+    }
+    const fine = "台南巷子裡的手沖咖啡和司康。";
+    const { content, ai } = await generate({ AI: fakeAI(chat(JSON.stringify({ ...base, hero: { ...base.hero, lead: fine } }))) }, { prompt });
+    assert.equal(content.hero.lead, fine);
+    assert.deepEqual(ai.removed, []);
+  });
+
   it("簡體字的粗略檢查（評測用）", () => {
     assert.deepEqual(simplifiedChars("手沖咖啡與自家烘焙，歡迎來坐"), []);
     assert.deepEqual(simplifiedChars("欢迎光临"), ["欢"]);
@@ -496,6 +588,41 @@ describe("proposeEdit()：用一句話修改網站", () => {
     assert.equal(made.refused, EDIT_REPLIES.ungrounded);
     assert.deepEqual(made.content, base());
     assert.equal(made.skipped.length, 2);
+  });
+
+  it("資訊列放的是客戶自己打的那一段：模型少抄一碼的電話會補回完整的，補不回來就不改", async () => {
+    // 模型把電話少抄了一碼。
+    const cut = await edit("電話改成 0912-345-678", [{ op: "info.set", label: "電話", value: "0912-345-67" }]);
+    assert.deepEqual(cut.content.info.at(-1), { label: "聯絡方式", value: "0912-345-678" });
+    assert.deepEqual(cut.changes, ["新增資訊「聯絡方式」：0912-345-678"]);
+    assert.ok(!JSON.stringify(cut.content).includes('"0912-345-67"'));
+    // 少抄前面、Email 只抄到一半、全形半形與大小寫不同：放上去的都是客戶打的字。
+    assert.equal(quoteFrom("電話改成 0912-345-678", "912-345-678", true), "0912-345-678");
+    assert.equal(quoteFrom("電話改成 0912-345-678", "0912-345-67", true), "0912-345-678");
+    assert.equal(quoteFrom("信箱改成 Hello@Alley.Coffee，謝謝", "hello@alley", true), "Hello@Alley.Coffee");
+    assert.equal(quoteFrom("電話改成０９１２３４５６７８", "0912345678", true), "０９１２３４５６７８");
+    assert.equal(quoteFrom("IG：@alleycoffee", "alleycoffee", true), "@alleycoffee");
+    assert.equal(quoteFrom("IG 改成 IG：@alleycoffee。", "IG：@alleycoffee", true), "IG：@alleycoffee");
+    assert.equal(quoteFrom("電話是 (02)2345-6789", "(02)2345-6789", true), "(02)2345-6789");
+    assert.equal(quoteFrom("營業時間改成週二到週日 10:00–18:00", "週二到週日 10:00–18"), "週二到週日 10:00–18:00");
+    assert.equal(quoteFrom("公休日改成每周一 ", " 每週一"), "每周一");
+    assert.equal(quoteFrom("公休日改成每週一和週二", "每週一"), "每週一");
+    // 客戶沒寫的、數字不一樣的、黏著別的東西的聯絡方式、括號不成對的：不改。
+    for (const [raw, value] of [
+      ["電話改成 0912-345-678", "0987-654-321"],
+      ["電話改成 0912-345-678", "0912345678"],
+      ["電話改成 0912-345-678", ""],
+      ["電話改成 0912-345-678", "   "],
+      ["信箱改成 a@b.co?bcc=x@evil.test", "a@b.co"],
+      ["網址 evil.test/0912-345-678#x", "0912-345-678"],
+      ["電話是 (02)2345-6789", "02)2345-6789"],
+      ["", "0912-345-678"],
+    ]) assert.equal(quoteFrom(raw, value, true), "", `${raw} ← ${value}`);
+    for (const value of [undefined, null, 912, ["0912-345-678"], {}]) assert.equal(quoteFrom("電話改成 0912-345-678", value, true), "");
+    // 看起來像聯絡方式的值，就算標籤不是聯絡方式，一樣要是完整的一段。
+    assert.equal(quoteFrom("備註 a@b.co?bcc=x", "a@b.co"), "");
+    const glued = await edit("信箱改成 a@b.co?bcc=x@evil.test", [{ op: "info.set", label: "Email", value: "a@b.co" }]);
+    assert.deepEqual([glued.changes, glued.reason, glued.content], [[], "ungrounded", base()]);
   });
 
   it("模型想加客戶沒說的數字、評價、電話：那一項不套用，原本的字留著", async () => {

@@ -3,16 +3,18 @@ import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
+import { crc32 as crc, deflateSync } from "node:zlib";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { normalize } from "../src/content.js";
 import { readBytes } from "../src/http.js";
-import { inspect, SIDE_MAX, SIDE_MIN } from "../src/images.js";
-import { GALLERY_MAX, PHOTO_BODY_MAX, PHOTO_MAX, PHOTOS_PER_SITE, PHOTOS_TOTAL_MAX } from "../src/limits.js";
-import { donePage } from "../src/pages.js";
-import { PHOTO_ERRORS, placePhoto, UPLOAD_JS } from "../src/photos.js";
+import { ICC_MAX, inspect, PIXELS_MAX, SIDE_MAX, SIDE_MIN } from "../src/images.js";
+import { GALLERY_MAX, PHOTO_BODY_MAX, PHOTO_MAX, PHOTOS_PER_SITE, PHOTOS_SITE_BYTES, PHOTOS_TOTAL_MAX } from "../src/limits.js";
+import { donePage, noteFor, noteQuery, NOTES, readNote } from "../src/pages.js";
+import { STOCK } from "../src/stock.js";
+import { PHOTO_CACHE, PHOTO_ERRORS, photoSlots, placePhoto, removePhoto, UPLOAD_JS, uploadIds } from "../src/photos.js";
 
 // 客戶上傳照片。圖片檔是測試開始時用 Python 的 PIL 現做的真檔案（放在暫存資料夾），
 // 處理後的檔案再交給 PIL 打開，證明「還是同一張圖，只是附加資料不見了」。
@@ -160,8 +162,11 @@ write("gray16.png", saved(picture(320, 240).convert("I;16"), "PNG"))
 # 多個 IDAT（一塊 4 KB）。
 write("chunks.png", saved(picture(640, 480, noise=True), "PNG"))
 # 很小的檔案、很大的尺寸（解壓縮炸彈的樣子）。
-write("huge.png", saved(Image.new("L", (8001, 300)), "PNG", optimize=True))
-write("edge8000.png", saved(Image.new("1", (8000, 200)), "PNG", optimize=True))
+write("huge.png", saved(Image.new("L", (6001, 300)), "PNG", optimize=True))
+write("edge6000.png", saved(Image.new("1", (6000, 200)), "PNG", optimize=True))
+# 邊長都在範圍內，但總像素剛好在上限（6000×4000）與超過一點（6000×4001）。
+write("pixels-max.png", saved(Image.new("1", (6000, 4000)), "PNG", optimize=True))
+write("pixels-over.png", saved(Image.new("1", (6000, 4001)), "PNG", optimize=True))
 png = saved(picture(320, 240), "PNG")
 write("truncated.png", png[: len(png) // 2])
 write("trailing.png", png + b"<script>alert(1)</script>")
@@ -285,7 +290,8 @@ const GOOD = {
   "gray16.png": ["image/png", 320, 240],
   "chunks.png": ["image/png", 640, 480],
   "late.png": ["image/png", 320, 240],
-  "edge8000.png": ["image/png", 8000, 200],
+  "edge6000.png": ["image/png", 6000, 200],
+  "pixels-max.png": ["image/png", 6000, 4000],
   "lossy.webp": ["image/webp", 640, 480],
   "lossless.webp": ["image/webp", 320, 240],
   "meta.webp": ["image/webp", 640, 480],
@@ -317,6 +323,7 @@ const BAD = {
   "small.jpg": "dimensions",
   "small.webp": "dimensions",
   "huge.png": "dimensions",
+  "pixels-over.png": "dimensions",
 };
 
 describe("inspect()：只收真的 JPEG、PNG、WebP", () => {
@@ -360,10 +367,11 @@ describe("inspect()：只收真的 JPEG、PNG、WebP", () => {
     assert.equal(inspect.length, 1);
   });
 
-  it("邊長剛好在界線上可以，超過一點就不行", () => {
-    assert.deepEqual([SIDE_MIN, SIDE_MAX], [200, 8000]);
+  it("邊長剛好在界線上可以，超過一點就不行；寬乘高最多 2400 萬像素", () => {
+    assert.deepEqual([SIDE_MIN, SIDE_MAX, PIXELS_MAX], [200, 6000, 24_000_000]);
     assert.equal(inspect(file("edge200.jpg")).ok, true);
-    assert.equal(inspect(file("edge8000.png")).ok, true);
+    assert.equal(inspect(file("edge6000.png")).ok, true);
+    assert.equal(inspect(file("pixels-max.png")).ok, true);
     // 把 JPEG 影像標頭裡的寬改掉。
     const resize = (width, height) => {
       const bytes = file("plain.jpg");
@@ -371,11 +379,13 @@ describe("inspect()：只收真的 JPEG、PNG、WebP", () => {
       bytes.set([height >> 8, height & 255, width >> 8, width & 255], at + 5);
       return inspect(bytes);
     };
-    assert.equal(resize(200, 8000).ok, true);
-    for (const [width, height] of [[199, 480], [640, 199], [8001, 480], [640, 8001], [65535, 65535]]) {
+    for (const [width, height] of [[200, 6000], [6000, 200], [6000, 4000], [4000, 6000], [4898, 4898]]) assert.equal(resize(width, height).ok, true, `${width}x${height}`);
+    for (const [width, height] of [[199, 480], [640, 199], [6001, 480], [640, 6001], [8000, 200], [6000, 4001], [4001, 6000], [4899, 4899], [6000, 6000], [65535, 65535]]) {
       assert.deepEqual(resize(width, height), { ok: false, reason: "dimensions" }, `${width}x${height}`);
     }
     assert.deepEqual(resize(0, 480), { ok: false, reason: "broken" });
+    // 說明文字跟著上限走。
+    assert.ok(PHOTO_ERRORS.dimensions[1].includes("200 到 6000 像素") && PHOTO_ERRORS.dimensions[1].includes("2400 萬像素"));
   });
 
   it("從任何地方截斷都不收；隨便改壞位元組也不會出錯或跑很久", () => {
@@ -562,6 +572,177 @@ describe("inspect()：附加資料全部拿掉，圖還是同一張", () => {
   });
 });
 
+describe("inspect()：色彩描述檔、用不到的調色盤、沒有宣告的透明資料", () => {
+  const be32 = (value) => { const out = Buffer.alloc(4); out.writeUInt32BE(value); return out; };
+  const le32 = (value) => { const out = Buffer.alloc(4); out.writeUInt32LE(value); return out; };
+  // 一份「看起來是真的」的描述檔：開頭寫著長度，第 36 個位元組起是 acsp；後面塞滿記號。
+  const profile = (size, mark = "ICC-BODY-MARKER") => {
+    const out = Buffer.alloc(size, mark);
+    out.writeUInt32BE(size, 0);
+    out.fill(0, 4, 128);
+    out.write("acsp", 36, "latin1");
+    return out;
+  };
+  const app2 = (payload, index, total) => {
+    const body = Buffer.concat([Buffer.from("ICC_PROFILE\0", "latin1"), Buffer.from([index, total]), payload]);
+    const head = Buffer.from([0xff, 0xe2, 0, 0]);
+    head.writeUInt16BE(body.length + 2, 2);
+    return Buffer.concat([head, body]);
+  };
+  // 把色彩描述檔的段落插在 JFIF 標頭後面。
+  const jpegWith = (...segments) => {
+    const plain = Buffer.from(file("plain.jpg"));
+    return new Uint8Array(Buffer.concat([plain.subarray(0, 20), ...segments, plain.subarray(20)]));
+  };
+  const same = (bytes, name) => Buffer.from(bytes).equals(Buffer.from(file(name)));
+
+  it("JPEG：真的描述檔留著（可以分成好幾段、順序不限）", () => {
+    const icc = profile(3000);
+    for (const segments of [[app2(icc, 1, 1)], [app2(icc.subarray(0, 1000), 1, 3), app2(icc.subarray(1000, 2000), 2, 3), app2(icc.subarray(2000), 3, 3)], [app2(icc.subarray(1500), 2, 2), app2(icc.subarray(0, 1500), 1, 2)]]) {
+      const input = jpegWith(...segments);
+      const result = inspect(input);
+      assert.equal(result.ok, true);
+      assert.equal(Buffer.from(result.bytes).equals(Buffer.from(input)), true);
+    }
+    // 剛好在上限的留著。
+    const most = profile(ICC_MAX);
+    const kept = inspect(jpegWith(app2(most.subarray(0, 60000), 1, 3), app2(most.subarray(60000, 120000), 2, 3), app2(most.subarray(120000), 3, 3)));
+    assert.equal(kept.ok && has(kept.bytes, "ICC_PROFILE"), true);
+  });
+
+  it("JPEG：不像描述檔的、太大的、段落編號對不上的：整份丟掉，照片照收", () => {
+    assert.equal(ICC_MAX, 128 * 1024);
+    const icc = profile(3000);
+    const noSignature = Buffer.from(icc); noSignature.write("xxxx", 36, "latin1");
+    const wrongSize = Buffer.from(icc); wrongSize.writeUInt32BE(2999, 0);
+    const big = profile(ICC_MAX + 1);
+    const halves = [icc.subarray(0, 1500), icc.subarray(1500)];
+    const cases = {
+      "不是描述檔": [app2(Buffer.alloc(3000, "ICC-BODY-MARKER"), 1, 1)],
+      "沒有 acsp": [app2(noSignature, 1, 1)],
+      "長度對不上": [app2(wrongSize, 1, 1)],
+      "太短": [app2(icc.subarray(0, 100), 1, 1)],
+      "太大": [app2(big.subarray(0, 60000), 1, 3), app2(big.subarray(60000, 120000), 2, 3), app2(big.subarray(120000), 3, 3)],
+      "編號重複": [app2(halves[0], 1, 2), app2(halves[1], 1, 2)],
+      "編號從 0 開始": [app2(halves[0], 0, 2), app2(halves[1], 1, 2)],
+      "編號超過總數": [app2(halves[0], 1, 2), app2(halves[1], 3, 2)],
+      "總數和實際不一樣": [app2(halves[0], 1, 3), app2(halves[1], 2, 3)],
+      "每段說的總數不一樣": [app2(halves[0], 1, 2), app2(halves[1], 2, 1)],
+      "少一段": [app2(halves[0], 1, 2)],
+      "第一段太短": [app2(icc.subarray(0, 64), 1, 2), app2(icc.subarray(64), 2, 2)],
+    };
+    for (const [name, segments] of Object.entries(cases)) {
+      const result = inspect(jpegWith(...segments));
+      assert.equal(result.ok, true, name);
+      // 結果和沒有描述檔的原檔一模一樣：一個位元組都沒留下。
+      assert.equal(same(result.bytes, "plain.jpg"), true, name);
+    }
+  });
+
+  it("PNG：描述檔的名稱改成固定的字；格式不對的整個丟掉；全彩圖的調色盤丟掉", () => {
+    const png = Buffer.from(file("plain.png"));
+    const chunk = (kind, data) => {
+      const body = Buffer.concat([Buffer.from(kind, "latin1"), data]);
+      return Buffer.concat([be32(data.length), body, be32(crc(body))]);
+    };
+    const withChunks = (...chunks) => new Uint8Array(Buffer.concat([png.subarray(0, 33), ...chunks, png.subarray(33)]));
+    const packed = deflateSync(profile(3000, "\0"));
+    const iccp = (name, method, data) => chunk("iCCP", Buffer.concat([Buffer.from(name, "latin1"), Buffer.from([0, method]), data]));
+    const names = (bytes) => {
+      const out = [];
+      for (let offset = 8; offset < bytes.length; offset += 12 + Buffer.from(bytes).readUInt32BE(offset)) out.push(Buffer.from(bytes).toString("latin1", offset + 4, offset + 8));
+      return out;
+    };
+
+    const renamed = inspect(withChunks(iccp("PNG-ICC-NAME-MARKER by Someone", 0, packed)));
+    assert.equal(renamed.ok, true);
+    assert.deepEqual(names(renamed.bytes), ["IHDR", "iCCP", "IDAT", "IEND"]);
+    assert.equal(has(renamed.bytes, "PNG-ICC-NAME-MARKER"), false);
+    // 新的區塊：名稱 icc、壓縮過的內容原樣、檢查碼重算過（再處理一次結果一樣，代表檢查碼是對的）。
+    const out = Buffer.from(renamed.bytes);
+    assert.equal(out.subarray(33 + 8, 33 + 8 + 5).toString("latin1"), "icc\0\0");
+    assert.equal(out.subarray(33 + 13, 33 + 13 + packed.length).equals(packed), true);
+    assert.equal(out.readUInt32BE(33), 5 + packed.length);
+    const again = inspect(renamed.bytes);
+    assert.equal(again.ok && Buffer.from(again.bytes).equals(out), true);
+    // 處理過的 text.png（PIL 存的，名稱是 "ICC Profile"）也是 icc。
+    const text = Buffer.from(inspect(file("text.png")).bytes);
+    assert.equal(text.subarray(41, 46).toString("latin1"), "icc\0\0");
+    assert.equal(has(text, "ICC Profile"), false);
+
+    // 格式不對的：照片照收，描述檔不見，結果和原檔一樣。
+    for (const [name, extra] of Object.entries({
+      "壓縮方式不是 0": iccp("x", 1, packed),
+      "不是 zlib": iccp("x", 0, Buffer.from("PNG-ICC-NAME-MARKER not zlib at all")),
+      "沒有名稱": iccp("", 0, packed),
+      "名稱太長": iccp("n".repeat(80), 0, packed),
+      "名稱沒有結尾": chunk("iCCP", Buffer.alloc(200, "n")),
+      "沒有內容": iccp("x", 0, Buffer.alloc(0)),
+      "太大": iccp("x", 0, Buffer.concat([packed.subarray(0, 2), randomBytes(ICC_MAX)])),
+    })) {
+      const result = inspect(withChunks(extra));
+      assert.equal(result.ok, true, name);
+      assert.equal(same(result.bytes, "plain.png"), true, name);
+    }
+    // 檢查碼不對的描述檔還是算壞掉（和其他留下來的區塊一樣）。
+    const broken = Buffer.from(withChunks(iccp("x", 0, packed)));
+    broken[33 + 12] ^= 1;
+    assert.deepEqual(inspect(new Uint8Array(broken)), { ok: false, reason: "broken" });
+
+    // 全彩（色彩類型 2）的 PNG 帶著調色盤：那只是「建議用色」，可以藏 768 個位元組，丟掉。
+    assert.equal(png[25], 2);
+    const palette = inspect(withChunks(chunk("PLTE", Buffer.from("PLTE-MARKER-HIDDEN"))));
+    assert.equal(palette.ok && same(palette.bytes, "plain.png"), true);
+    // 檢查碼不對也無所謂，反正不留。
+    const sloppy = Buffer.from(withChunks(chunk("PLTE", Buffer.from("PLTE-MARKER-HIDDEN"))));
+    sloppy[33 + 8 + 18] ^= 1;
+    assert.equal(same(inspect(new Uint8Array(sloppy)).bytes, "plain.png"), true);
+    // 有透明的全彩圖（色彩類型 6）一樣；真的用調色盤的圖（色彩類型 3）當然留著。
+    const rgba = Buffer.from(file("text.png"));
+    assert.equal(rgba[25], 6);
+    const hidden = inspect(new Uint8Array(Buffer.concat([rgba.subarray(0, 33), chunk("PLTE", Buffer.from("PLTE-MARKER-HIDDEN")), rgba.subarray(33)])));
+    assert.equal(hidden.ok && !has(hidden.bytes, "PLTE"), true);
+    assert.equal(Buffer.from(hidden.bytes).equals(text), true);
+    assert.deepEqual(names(inspect(file("palette.png")).bytes), ["IHDR", "PLTE", "tRNS", "IDAT", "IEND"]);
+  });
+
+  it("WebP：沒有宣告的透明資料丟掉；不像描述檔的色彩描述檔丟掉", () => {
+    const lossy = Buffer.from(file("lossy.webp"));
+    const image = lossy.subarray(12);
+    const piece = (kind, data) => Buffer.concat([Buffer.from(kind, "latin1"), le32(data.length), data, Buffer.alloc(data.length & 1)]);
+    const build = (flags, ...chunks) => {
+      const header = Buffer.alloc(10);
+      header[0] = flags;
+      header.writeUIntLE(640 - 1, 4, 3);
+      header.writeUIntLE(480 - 1, 7, 3);
+      const body = Buffer.concat([Buffer.from("WEBP", "latin1"), piece("VP8X", header), ...chunks, image]);
+      return new Uint8Array(Buffer.concat([Buffer.from("RIFF", "latin1"), le32(body.length), body]));
+    };
+    const alph = piece("ALPH", Buffer.from("ALPH-MARKER-HIDDEN-DATA"));
+    // 標頭沒說有透明：ALPH 丟掉，結果和「只有 VP8X 與影像」的檔案一樣。
+    const bare = build(0);
+    const hidden = inspect(build(0, alph));
+    assert.equal(hidden.ok, true);
+    assert.equal(has(hidden.bytes, "ALPH"), false);
+    assert.equal(Buffer.from(hidden.bytes).equals(Buffer.from(bare)), true);
+    // 標頭說有透明：留著（真的有透明的 alpha.webp 像素一模一樣，前面用 PIL 驗過）。
+    const declared = inspect(build(0x10, alph));
+    assert.equal(declared.ok && has(declared.bytes, "ALPH-MARKER-HIDDEN-DATA"), true);
+    assert.equal(has(inspect(file("alpha.webp")).bytes, "ALPH"), true);
+
+    // 色彩描述檔：真的留著，假的丟掉（記號也清掉）。
+    const real = inspect(build(0x20, piece("ICCP", profile(3000))));
+    assert.equal(real.ok && has(real.bytes, "ICCP") && real.bytes[20] === 0x20, true);
+    for (const fake of [Buffer.alloc(3000, "ICC-BODY-MARKER"), profile(3000).subarray(0, 2999), profile(ICC_MAX + 2), Buffer.alloc(0)]) {
+      const result = inspect(build(0x20, piece("ICCP", fake)));
+      assert.equal(result.ok, true);
+      assert.equal(Buffer.from(result.bytes).equals(Buffer.from(bare)), true);
+    }
+    // 兩個描述檔還是算壞掉，不管第一個像不像。
+    assert.deepEqual(inspect(build(0x20, piece("ICCP", Buffer.alloc(300)), piece("ICCP", profile(3000)))), { ok: false, reason: "broken" });
+  });
+});
+
 describe("placePhoto()：把照片放進內容", () => {
   const A = "a".repeat(32);
   const B = "b".repeat(32);
@@ -634,6 +815,10 @@ describe("上限", () => {
     assert.equal(GALLERY_MAX, 6);
     assert.ok(PHOTO_BODY_MAX > PHOTO_MAX && PHOTO_BODY_MAX < 2_000_000);
     assert.ok(PHOTOS_TOTAL_MAX <= 400_000_000);
+    // 一個網站的照片合計 6 MB：比「12 張 × 1.5 MB」小得多，所以真正先碰到的是這一條。
+    assert.equal(PHOTOS_SITE_BYTES, 6_000_000);
+    assert.ok(PHOTOS_SITE_BYTES < PHOTOS_PER_SITE * PHOTO_MAX && PHOTOS_SITE_BYTES >= 4 * PHOTO_MAX);
+    assert.ok(PHOTO_ERRORS.heavy[1].includes("6 MB"));
     assert.match(readFileSync(join(root, "migrations", "0002_photos.sql"), "utf8"), /size <= 1500000/);
   });
 });
@@ -726,6 +911,20 @@ function state(slug) {
   const photos = query(`SELECT id, content_type, size, width, height, length(bytes) AS stored FROM photos WHERE slug = ${quote(slug)} ORDER BY created_at, id`);
   return { live, versions, photos, content: versions.find((row) => row.version === live).content };
 }
+// 直接改掉公開那一版的內容（測試用：做出品項比較多的網站）。
+function force(slug, content) {
+  query(`UPDATE site_versions SET content = ${quote(JSON.stringify(content))} WHERE slug = ${quote(slug)} AND version = (SELECT live_version FROM sites WHERE slug = ${quote(slug)})`);
+}
+const refs = (content) => [content.photos.hero, content.photos.story, ...content.photos.gallery, ...content.items.list.map((item) => item.photo)].filter(Boolean);
+const uploads = (content) => refs(content).filter((ref) => ref.startsWith("upload:")).map((ref) => ref.slice(7));
+// 資料庫裡的照片剛好就是公開那一版用到的：沒有多的（被換掉的已經刪掉），也沒有少的。
+const tidy = (now) => assert.deepEqual(now.photos.map((photo) => photo.id).sort(), uploads(now.content).sort());
+const ownerPage = async (site, query = "") => (await send(BASE, `/done/${site.slug}${query}`, { headers: { cookie: site.cookie } })).text;
+// 拿掉一張照片（一般表單）。
+function remove(site, slot, { was, from = SAME, cookie = site.cookie, fields, type = "application/x-www-form-urlencoded", query = "" } = {}) {
+  const body = new URLSearchParams(fields ?? { slot, ...(was === undefined ? {} : { was }) }).toString();
+  return send(BASE, `/done/${site.slug}/photo/remove${query}`, { method: "POST", headers: { "content-type": type, "content-length": String(Buffer.byteLength(body)), ...(cookie ? { cookie } : {}), ...from }, body });
+}
 const message = (key) => PHOTO_ERRORS[key][1].replace(/&/g, "&amp;");
 const alert = (response) => /<p class="error" role="alert">([^<]*)<\/p>/.exec(response.text)?.[1];
 const rejected = (response, key) => {
@@ -770,7 +969,9 @@ describe("上傳照片（本機 Workers 與 D1）", () => {
       const items = state(site.slug).content.items.list;
       assert.ok(items.length >= 2);
       assert.deepEqual(options.slice(3), items.map((item, index) => [`item-${index}`, `品項「${item.name}」的照片`]));
-      for (const part of ["最大 1.5 MB", "拍攝地點", "存檔前都會拿掉", "最多 12 張", "還可以再放 12 張"]) assert.ok(owner.text.includes(part), part);
+      for (const part of ["最大 1.5 MB", "存檔前會移除拍攝地點、裝置等隱藏資訊。", "最多 12 張、合計 6 MB", "現在用了 0 MB", "還可以再放 12 張", "換掉或拿掉的不算"]) assert.ok(owner.text.includes(part), part);
+      // 說的是實際做到的事：不說「全部」「所有」附加資料都拿掉。
+      assert.doesNotMatch(owner.text, /都會拿掉|所有(?:的)?(?:附加|隱藏)?資[料訊]/);
     });
 
     it("別人（沒有 Cookie、Cookie 不對）看不到表單，也沒有腳本", async () => {
@@ -822,21 +1023,26 @@ describe("上傳照片（本機 Workers 與 D1）", () => {
       steps.push(state(site.slug));
       // 每個位置、每種格式各一次。檔名與類型故意亂寫：伺服器不看。
       for (const [slot, name, options] of [
-        ["hero", "gps.jpg", { filename: "IMG_0001.HEIC", type: "image/heic" }],
+        ["hero", "progressive.jpg", { filename: "IMG_0001.HEIC", type: "image/heic" }],
         ["story", "text.png", { filename: "x.svg", type: "image/svg+xml" }],
         ["gallery", "meta.webp", { filename: `${UP}${UP}etc/passwd`, type: "text/html" }],
         ["gallery", "alpha.webp", {}],
         ["item-0", "orient6.jpg", { filename: "照片 (1).JPG", type: "application/octet-stream" }],
         ["item-1", "lossless.webp", {}],
         ["gallery", "near.jpg", {}],
-        ["hero", "progressive.jpg", {}],
+        ["hero", "gps.jpg", {}],
       ]) {
         const response = await upload(site, slot, name, options);
         assert.equal(response.status, 303, `${slot} ${name}: ${alert(response)}`);
         assert.equal(response.headers.location, `/done/${site.slug}`);
         assert.equal(response.headers["cache-control"], "no-store");
         assert.equal(response.headers["set-cookie"], undefined);
-        steps.push({ ...state(site.slug), slot, name });
+        const now = state(site.slug);
+        // 這一次新增的照片：上一步沒有的那一個代號。
+        const known = new Set(steps.at(-1).photos.map((photo) => photo.id));
+        const added = now.photos.filter((photo) => !known.has(photo.id));
+        assert.equal(added.length, 1, `${slot} ${name}`);
+        steps.push({ ...now, slot, name, id: added[0].id });
       }
     });
 
@@ -844,22 +1050,26 @@ describe("上傳照片（本機 Workers 與 D1）", () => {
       steps.forEach((step, index) => {
         assert.equal(step.live, index + 1);
         assert.deepEqual(step.versions.map((row) => row.version), Array.from({ length: index + 1 }, (_, at) => at + 1));
-        assert.equal(step.photos.length, index);
+        // 第 8 張換掉了封面：被換掉的那一張當下就刪除，所以還是 7 張。
+        assert.equal(step.photos.length, Math.min(index, 7));
+        tidy(step);
         if (index) assert.deepEqual(step.versions.slice(0, index).map((row) => row.raw), steps[index - 1].versions.map((row) => row.raw));
       });
     });
 
     it("照片的代號放進選的那個位置，其他內容不變；存的內容通過 normalize()", () => {
-      const ids = steps.at(-1).photos.map((photo) => photo.id);
+      const ids = steps.slice(1).map((step) => step.id);
       assert.equal(new Set(ids).size, 8);
       for (const id of ids) assert.match(id, /^[0-9a-f]{32}$/);
       const ref = (index) => `upload:${ids[index]}`;
       const first = steps[0].content;
       assert.deepEqual(first.photos.gallery, []);
       const last = steps.at(-1).content;
-      // 封面被第 8 張換掉；第 1 張還留在資料庫與第 2 版的內容裡。
+      // 封面被第 8 張換掉。第 2 版的內容還寫著第 1 張的代號，但那張照片已經不在資料庫裡了。
       assert.equal(last.photos.hero, ref(7));
       assert.equal(steps[1].content.photos.hero, ref(0));
+      assert.equal(steps.at(-1).versions[1].content.photos.hero, ref(0));
+      assert.ok(!steps.at(-1).photos.some((photo) => photo.id === ids[0]));
       assert.equal(last.photos.story, ref(1));
       assert.deepEqual(last.photos.gallery, [ref(2), ref(3), ref(6)]);
       assert.equal(last.items.list[0].photo, ref(4));
@@ -873,45 +1083,59 @@ describe("上傳照片（本機 Workers 與 D1）", () => {
     });
 
     it("資料庫裡存的是處理過的檔案：類型、尺寸、大小都是自己判斷的", () => {
-      const names = steps.slice(1).map((step) => step.name);
-      steps.at(-1).photos.forEach((photo, index) => {
-        const expected = inspect(file(names[index]));
-        assert.deepEqual([photo.content_type, photo.width, photo.height, photo.size, photo.stored], [expected.type, expected.width, expected.height, expected.bytes.length, expected.bytes.length], names[index]);
-      });
+      for (const step of steps.slice(1)) {
+        const photo = step.photos.find((row) => row.id === step.id);
+        const expected = inspect(file(step.name));
+        assert.deepEqual([photo.content_type, photo.width, photo.height, photo.size, photo.stored], [expected.type, expected.width, expected.height, expected.bytes.length, expected.bytes.length], step.name);
+      }
     });
 
     it("在客戶的網域拿得到照片：內容就是處理過的檔案，沒有任何記號；標頭把它鎖成「只是一張圖」", async () => {
-      const names = steps.slice(1).map((step) => step.name);
-      const photos = steps.at(-1).photos;
-      for (const [index, photo] of photos.entries()) {
-        const response = await send(site.host, `/_z/photo/${photo.id}`);
-        assert.equal(response.status, 200, names[index]);
-        const expected = inspect(file(names[index]));
-        assert.equal(response.bytes.equals(Buffer.from(expected.bytes)), true, names[index]);
-        assert.deepEqual(found(response.bytes), [], names[index]);
+      const live = steps.slice(2);
+      assert.equal(live.length, 7);
+      for (const { id, name } of live) {
+        const response = await send(site.host, `/_z/photo/${id}`);
+        assert.equal(response.status, 200, name);
+        const expected = inspect(file(name));
+        assert.equal(response.bytes.equals(Buffer.from(expected.bytes)), true, name);
+        assert.deepEqual(found(response.bytes), [], name);
         assert.equal(response.headers["content-type"], expected.type);
         assert.equal(response.headers["content-length"], String(expected.bytes.length));
         assert.equal(response.headers["x-content-type-options"], "nosniff");
         assert.equal(response.headers["content-security-policy"], "default-src 'none'");
         assert.equal(response.headers["cross-origin-resource-policy"], "same-origin");
         assert.equal(response.headers["content-disposition"], "inline");
-        assert.match(response.headers["cache-control"], /^public, max-age=31536000, .*immutable$/);
+        // 瀏覽器最多留一天，沒有 immutable，也沒有另外給節點的時間：拿掉的照片最多一天就從訪客的瀏覽器消失。
+        assert.equal(response.headers["cache-control"], "public, max-age=86400");
+        assert.equal(PHOTO_CACHE, "public, max-age=86400");
         assert.equal(response.headers["set-cookie"], undefined);
         assert.equal(response.headers["access-control-allow-origin"], undefined);
       }
-      // 第二次（可能來自快取）也一樣。
-      const again = await send(site.host, `/_z/photo/${photos[0].id}?x=1`);
+      // 再拿一次、網址後面多帶參數，都一樣。
+      const gps = steps.at(-1);
+      assert.equal(gps.name, "gps.jpg");
+      const again = await send(site.host, `/_z/photo/${gps.id}?x=1`);
       assert.equal(again.status, 200);
       assert.equal(again.headers["content-security-policy"], "default-src 'none'");
       assert.equal(again.bytes.equals(Buffer.from(inspect(file("gps.jpg")).bytes)), true);
       // 直拍的照片方向還在。
       assert.ok(again.bytes.includes(Buffer.from("Exif\0\0MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0", "latin1")));
-      const head = await send(site.host, `/_z/photo/${photos[0].id}`, { method: "HEAD" });
+      const head = await send(site.host, `/_z/photo/${gps.id}`, { method: "HEAD" });
       assert.deepEqual([head.status, head.bytes.length], [200, 0]);
     });
 
+    it("被換掉的照片馬上拿不到：資料庫裡刪掉了，網址是 404", async () => {
+      const old = steps[1].id;
+      assert.equal(query(`SELECT COUNT(*) AS count FROM photos WHERE id = ${quote(old)}`)[0].count, 0);
+      for (const path of [`/_z/photo/${old}`, `/_z/photo/${old}?x=1`]) {
+        const response = await send(site.host, path);
+        assert.equal(response.status, 404, path);
+        assert.ok(response.text.includes("找不到這個網站"));
+      }
+    });
+
     it("別的網站的照片代號：找不到。後台的網域也沒有照片", async () => {
-      const [{ id }] = steps.at(-1).photos;
+      const { id } = steps.at(-1);
       assert.equal((await send(site.host, `/_z/photo/${id}`)).status, 200);
       for (const host of [other.host, BASE, `site-nothere1.${BASE}`, `x.${site.host}`, "evil.test"]) {
         const response = await send(host, `/_z/photo/${id}`, { headers: { cookie: site.cookie } });
@@ -921,7 +1145,7 @@ describe("上傳照片（本機 Workers 與 D1）", () => {
     });
 
     it("照片的網址只有一種寫法；只能讀取", async () => {
-      const [{ id }] = steps.at(-1).photos;
+      const { id } = steps.at(-1);
       for (const path of [`/_z/photo/${id.toUpperCase()}`, `/_z/photo/${id.slice(1)}`, `/_z/photo/${id}0`, `/_z/photo/${id}/`, `/_z/photo/${id}.jpg`, `/_z/photo/`, `/_z/photo`, `/_z/photo/${"0".repeat(32)}`, `/_z/photo/..%2f${id}`, `/_z/photos/${id}`, `/photo/${id}`]) {
         assert.equal((await send(site.host, path)).status, 404, path);
       }
@@ -937,7 +1161,9 @@ describe("上傳照片（本機 Workers 與 D1）", () => {
       const page = (await send(BASE, `/done/${site.slug}`, { headers: { cookie: site.cookie } })).text;
       assert.ok(page.includes('<option value="hero">封面照片（已經有照片，會換成新的）</option>'));
       assert.ok(page.includes("相簿（作品或店內照片）（3／6）"));
-      assert.ok(page.includes("還可以再放 4 張"));
+      assert.ok(page.includes("還可以再放 5 張"));
+      const used = steps.at(-1).photos.reduce((sum, photo) => sum + photo.size, 0);
+      assert.ok(page.includes(`現在用了 ${Math.round(used / 100_000) / 10} MB`));
     });
 
     it("試用版的說明（?demo=1）在上傳前後都留著", async () => {
@@ -1003,10 +1229,13 @@ describe("上傳照片（本機 Workers 與 D1）", () => {
     });
 
     it("整個請求在上限以內，但處理後的照片還是超過 1.5 MB", async () => {
-      // 在 1.44 MB 的照片裡塞兩段會被留下來的色彩描述檔。
+      // 在 1.44 MB 的照片裡塞一份會被留下來的色彩描述檔（80 KB，分成兩段）。
       const base = file("near.jpg");
-      const icc = Buffer.concat([Buffer.from([0xff, 0xe2, 0x9c, 0x40]), Buffer.from("ICC_PROFILE\0\x01\x02"), Buffer.alloc(40_000 - 16)]);
-      const bytes = Buffer.concat([base.subarray(0, 20), icc, icc, base.subarray(20)]);
+      const profile = Buffer.alloc(80_000);
+      profile.writeUInt32BE(profile.length, 0);
+      profile.write("acsp", 36, "latin1");
+      const part = (index) => Buffer.concat([Buffer.from([0xff, 0xe2, 0x9c, 0x50]), Buffer.from("ICC_PROFILE\0", "latin1"), Buffer.from([index, 2]), profile.subarray((index - 1) * 40_000, index * 40_000)]);
+      const bytes = Buffer.concat([base.subarray(0, 20), part(1), part(2), base.subarray(20)]);
       const result = inspect(new Uint8Array(bytes));
       assert.ok(result.ok && result.bytes.length > PHOTO_MAX && bytes.length < PHOTO_BODY_MAX - 1000);
       rejected(await upload(site, "hero", bytes), "big");
@@ -1093,46 +1322,425 @@ describe("上傳照片（本機 Workers 與 D1）", () => {
     });
   });
 
-  describe("數量上限", () => {
-    it("相簿最多 6 張；一個網站最多 12 張，第 13 張不收", async () => {
+  describe("數量與容量的上限", () => {
+    // 做一個有 6 個品項的網站：封面、關於、相簿 6 張、品項 6 張，一共 14 個位置，才放得到 12 張以上。
+    async function roomy() {
       const site = await create();
+      const content = state(site.slug).content;
+      const [item] = content.items.list;
+      const forced = normalize({ ...content, items: { ...content.items, list: Array.from({ length: 6 }, (_, index) => ({ ...item, name: `品項${index}` })) } });
+      force(site.slug, forced);
+      assert.equal(state(site.slug).content.items.list.length, 6);
+      return site;
+    }
+    const SLOTS = ["hero", "story", ...Array.from({ length: 6 }, () => "gallery"), ...Array.from({ length: 6 }, (_, index) => `item-${index}`)];
+
+    it("相簿最多 6 張；一個網站最多 12 張：第 13 張不收，換掉現有的可以", async () => {
+      const site = await roomy();
       for (let index = 0; index < GALLERY_MAX; index += 1) assert.equal((await upload(site, "gallery", "edge200.jpg")).status, 303);
       rejected(await upload(site, "gallery", "edge200.jpg"), "gallery");
       assert.equal(state(site.slug).photos.length, 6);
-      for (let index = 0; index < PHOTOS_PER_SITE - GALLERY_MAX; index += 1) assert.equal((await upload(site, index % 2 ? "hero" : "story", "edge200.jpg")).status, 303);
+      for (const slot of ["hero", "story", "item-0", "item-1", "item-2", "item-3"]) assert.equal((await upload(site, slot, "edge200.jpg")).status, 303, slot);
       const full = state(site.slug);
       assert.deepEqual([full.photos.length, full.live, full.versions.length], [12, 13, 13]);
-      for (const slot of ["hero", "story", "item-0"]) rejected(await upload(site, slot, "edge200.jpg"), "full");
+      tidy(full);
+      // 還有空的位置（品項 4、5），但張數滿了。
+      for (const slot of ["item-4", "item-5"]) rejected(await upload(site, slot, "edge200.jpg"), "full");
       const still = state(site.slug);
       assert.deepEqual([still.photos.length, still.live, still.versions.length], [12, 13, 13]);
-      // 滿了之後完成頁不再有表單。
-      const page = (await send(BASE, `/done/${site.slug}`, { headers: { cookie: site.cookie } })).text;
+      assert.deepEqual(still.photos, full.photos);
+      // 滿了之後表單還在：可以換掉現有的照片，換掉的不算。
+      const page = await ownerPage(site);
       assert.ok(page.includes("還可以再放 0 張"));
-      assert.doesNotMatch(page, /<form/);
+      assert.ok(page.includes("data-photo-form"));
+      for (const slot of ["hero", "item-0", "hero"]) assert.equal((await upload(site, slot, "edge200.jpg")).status, 303, slot);
+      const swapped = state(site.slug);
+      assert.deepEqual([swapped.photos.length, swapped.versions.length], [12, 16]);
+      tidy(swapped);
+      // 拿掉一張就能再放一張到別的位置。
+      assert.equal((await remove(site, "gallery-0")).status, 303);
+      assert.equal(state(site.slug).photos.length, 11);
+      assert.equal((await upload(site, "item-4", "edge200.jpg")).status, 303);
+      rejected(await upload(site, "item-5", "edge200.jpg"), "full");
       // 別的網站不受影響。
       const other = await create();
       assert.equal((await upload(other, "hero", "edge200.jpg")).status, 303);
     });
 
-    it("同時送很多張也不會超過上限；成功幾張就多幾版，沒有對不上的", async () => {
+    it("一個網站的照片合計最多 6 MB：超過的不收，換掉或拿掉之後空間就回來", async () => {
+      const site = await create();
+      const each = inspect(file("near.jpg")).bytes.length;
+      const fit = Math.floor(PHOTOS_SITE_BYTES / each);
+      assert.equal(fit, 4);
+      for (const slot of ["hero", "story", "gallery", "gallery"]) assert.equal((await upload(site, slot, "near.jpg")).status, 303, slot);
+      const before = state(site.slug);
+      assert.equal(before.photos.reduce((sum, photo) => sum + photo.size, 0), each * 4);
+      // 第 5 張大的放不下（不管放哪個位置），說明寫得出原因。
+      for (const slot of ["gallery", "item-0"]) {
+        const response = await upload(site, slot, "near.jpg");
+        rejected(response, "heavy");
+        assert.equal(response.status, 409);
+        assert.match(alert(response), /加起來最多 6 MB/);
+      }
+      assert.deepEqual(state(site.slug).photos, before.photos);
+      // 小的還放得下；大的換掉大的也可以（被換掉的那一張不算）。
+      assert.equal((await upload(site, "item-0", "edge200.jpg")).status, 303);
+      assert.equal((await upload(site, "hero", "near.jpg")).status, 303);
+      const swapped = state(site.slug);
+      tidy(swapped);
+      assert.ok(swapped.photos.reduce((sum, photo) => sum + photo.size, 0) <= PHOTOS_SITE_BYTES);
+      const used = swapped.photos.reduce((sum, photo) => sum + photo.size, 0);
+      assert.ok((await ownerPage(site)).includes(`還可以再放 7 張（最多 12 張、合計 6 MB，現在用了 ${Math.round(used / 100_000) / 10} MB；`));
+      // 拿掉一張大的，就能再放一張大的。
+      rejected(await upload(site, "gallery", "near.jpg"), "heavy");
+      assert.equal((await remove(site, "story")).status, 303);
+      assert.equal((await upload(site, "gallery", "near.jpg")).status, 303);
+      // 別的網站不受影響。
+      const other = await create();
+      assert.equal((await upload(other, "hero", "near.jpg")).status, 303);
+    });
+
+    it("同時送很多張：換同一個位置的只留最後公開的那一張，沒有孤兒；成功幾張就多幾版", async () => {
       const site = await create();
       const responses = await Promise.all(Array.from({ length: 20 }, (_, index) => upload(site, ["hero", "story", "item-0"][index % 3], "edge200.jpg")));
       const ok = responses.filter((response) => response.status === 303).length;
-      for (const response of responses) assert.ok([303, 409, 503].includes(response.status), String(response.status));
+      for (const response of responses) assert.ok([303, 503].includes(response.status), String(response.status));
       const now = state(site.slug);
-      assert.ok(ok >= 1 && ok <= PHOTOS_PER_SITE, `成功 ${ok} 張`);
-      assert.equal(now.photos.length, ok);
+      assert.ok(ok >= 1, `成功 ${ok} 張`);
       assert.equal(now.versions.length, ok + 1);
       assert.equal(now.live, ok + 1);
-      // 每一版都比前一版多出剛好一張新照片，而且每張存下來的照片都有一版用到（沒有孤兒）。
-      const refs = (content) => [content.photos.hero, content.photos.story, ...content.photos.gallery, ...content.items.list.map((item) => item.photo)].filter(Boolean);
-      const used = new Set(now.versions.flatMap((row) => refs(row.content)).filter((ref) => ref.startsWith("upload:")));
-      assert.deepEqual([...used].sort(), now.photos.map((photo) => `upload:${photo.id}`).sort());
-      // 再補到滿，確認上限還是守得住。
-      for (let index = ok; index < PHOTOS_PER_SITE; index += 1) assert.equal((await upload(site, "hero", "edge200.jpg")).status, 303);
-      const burst = await Promise.all(Array.from({ length: 6 }, () => upload(site, "hero", "edge200.jpg")));
-      for (const response of burst) rejected(response, "full");
-      assert.equal(state(site.slug).photos.length, PHOTOS_PER_SITE);
+      assert.ok(now.photos.length >= 1 && now.photos.length <= 3);
+      tidy(now);
+      // 公開的那一版每一張都拿得到。
+      for (const id of uploads(now.content)) assert.equal((await send(site.host, `/_z/photo/${id}`)).status, 200);
+    });
+
+    it("同時送很多張到不同的位置：張數與容量都不會超過上限", async () => {
+      const many = await roomy();
+      const burst = await Promise.all([...SLOTS, ...SLOTS].map((slot) => upload(many, slot, "edge200.jpg")));
+      for (const response of burst) assert.ok([303, 409, 503].includes(response.status), String(response.status));
+      const counted = state(many.slug);
+      assert.ok(counted.photos.length >= 1 && counted.photos.length <= PHOTOS_PER_SITE, `存了 ${counted.photos.length} 張`);
+      tidy(counted);
+      // 補到滿，再一起送：還是 12 張。
+      for (const slot of SLOTS) await upload(many, slot, "edge200.jpg");
+      assert.equal(state(many.slug).photos.length, PHOTOS_PER_SITE);
+      await Promise.all(SLOTS.map((slot) => upload(many, slot, "edge200.jpg")));
+      const capped = state(many.slug);
+      assert.equal(capped.photos.length, PHOTOS_PER_SITE);
+      tidy(capped);
+
+      const heavy = await create();
+      const each = inspect(file("near.jpg")).bytes.length;
+      const big = await Promise.all(["hero", "story", "gallery", "gallery", "gallery", "gallery", "item-0", "item-1"].map((slot) => upload(heavy, slot, "near.jpg")));
+      for (const response of big) assert.ok([303, 409, 503].includes(response.status), String(response.status));
+      const weighed = state(heavy.slug);
+      const sum = weighed.photos.reduce((total, photo) => total + photo.size, 0);
+      assert.ok(sum >= each && sum <= PHOTOS_SITE_BYTES, `合計 ${sum}`);
+      tidy(weighed);
+    });
+  });
+
+  describe("拿掉照片", () => {
+    it("removePhoto()、photoSlots()、uploadIds()：位置、代號、對不上的都不動", () => {
+      const A = "a".repeat(32);
+      const B = "b".repeat(32);
+      const C = "c".repeat(32);
+      const content = normalize({
+        template: "food",
+        name: "店",
+        hero: { headline: ["標題"] },
+        items: { list: [{ name: "一", photo: `upload:${C}` }, { name: "二" }] },
+        photos: { hero: "stock:food-1", story: `upload:${A}`, gallery: [`upload:${B}`, `upload:${A}`] },
+      });
+      assert.deepEqual(photoSlots(content), [
+        { slot: "hero", ref: "stock:food-1" },
+        { slot: "story", ref: `upload:${A}` },
+        { slot: "gallery-0", ref: `upload:${B}` },
+        { slot: "gallery-1", ref: `upload:${A}` },
+        { slot: "item-0", ref: `upload:${C}` },
+      ]);
+      // 同一張照片放在兩個位置只算一張；示意照片不算。
+      assert.deepEqual(uploadIds(content), [A, B, C]);
+      assert.equal(removePhoto(content, "hero").photos.hero, "");
+      assert.equal(removePhoto(content, "story").photos.story, "");
+      assert.deepEqual(removePhoto(content, "gallery-0").photos.gallery, [`upload:${A}`]);
+      assert.deepEqual(removePhoto(content, "gallery-1").photos.gallery, [`upload:${B}`]);
+      assert.equal(removePhoto(content, "item-0").items.list[0].photo, "");
+      // 拿掉其中一個位置，另一個位置還在用同一張：那張照片還要留著。
+      assert.deepEqual(uploadIds(removePhoto(content, "story")), [B, A, C]);
+      assert.deepEqual(uploadIds(removePhoto(removePhoto(content, "story"), "gallery-1")), [B, C]);
+      // was：表單送出時那個位置放的是哪一張。對得上才拿掉。
+      assert.equal(removePhoto(content, "story", `upload:${A}`).photos.story, "");
+      assert.equal(removePhoto(content, "story", `upload:${B}`), "remove");
+      assert.equal(removePhoto(content, "gallery-0", `upload:${A}`), "remove");
+      // 原本的內容不會被改到；結果通過 normalize()。
+      assert.equal(content.photos.story, `upload:${A}`);
+      assert.deepEqual(normalize(removePhoto(content, "hero")), removePhoto(content, "hero"));
+      for (const slot of ["item-1", "item-2", "gallery-2", "gallery-9", "gallery", "gallery--1", "item-", "HERO", "photos", "__proto__", "constructor", "", undefined, null, 0, ["hero"]]) {
+        assert.equal(removePhoto(content, slot), "remove", String(slot));
+      }
+      assert.equal(removePhoto(removePhoto(content, "hero"), "hero"), "remove");
+      assert.equal(removePhoto(content, "hero", ["stock:food-1"]), "remove");
+    });
+
+    it("完成頁列出現在放著的每一張照片，各有一顆「拿掉」（一般表單，不用腳本）；別人看不到", async () => {
+      const site = await create();
+      assert.equal((await upload(site, "gallery", "edge200.jpg")).status, 303);
+      assert.equal((await upload(site, "item-1", "edge200.jpg")).status, 303);
+      const { content } = state(site.slug);
+      const page = await ownerPage(site);
+      const forms = [...page.matchAll(/<li><span>([^<]*)(<span class="muted small">（示意照片）<\/span>)?<\/span>\n<form method="post" action="([^"]*)"><input type="hidden" name="slot" value="([^"]*)"><input type="hidden" name="was" value="([^"]*)"><button type="submit">拿掉<\/button><\/form><\/li>/g)];
+      // 示意照片只有網站上真的看得到的（清單裡 kind 是 "photo"）才列出來。
+      const stock = [["封面照片", "hero"], ["關於區塊的照片", "story"]]
+        .filter(([, slot]) => STOCK[content.photos[slot].slice(6)]?.kind === "photo")
+        .map(([label, slot]) => [label, true, `/done/${site.slug}/photo/remove`, slot, content.photos[slot]]);
+      assert.deepEqual(forms.map((match) => [match[1], Boolean(match[2]), match[3], match[4], match[5]]), [
+        ...stock,
+        ["相簿第 1 張", false, `/done/${site.slug}/photo/remove`, "gallery-0", content.photos.gallery[0]],
+        [`品項「${content.items.list[1].name}」的照片`, false, `/done/${site.slug}/photo/remove`, "item-1", content.items.list[1].photo],
+      ]);
+      // 整頁只有一支腳本（縮圖用的），拿掉的表單不靠它，也沒有行內腳本或事件屬性。
+      assert.deepEqual(page.match(/<script[^>]*>[^<]*<\/script>/g), ['<script src="/_z/upload.js" defer></script>']);
+      assert.doesNotMatch(page, /\son[a-z]+=|javascript:/i);
+      assert.equal(page.split("data-photo-form").length - 1, 1);
+      // 試用版的說明跟著留在網址上。
+      assert.ok((await ownerPage(site, "?demo=1")).includes(`action="/done/${site.slug}/photo/remove?demo=1"`));
+      // 沒有照片的網站（個人作品不放示意照片）沒有這一段。
+      const empty = await create(PROMPTS.portfolio);
+      assert.doesNotMatch(await ownerPage(empty), /現在放著的照片|photo\/remove/);
+      // 別人看不到。
+      for (const cookie of ["", empty.cookie]) {
+        const guest = await send(BASE, `/done/${site.slug}`, { headers: cookie ? { cookie } : {} });
+        assert.doesNotMatch(guest.text, /拿掉|photo\/remove|<form|現在放著的照片/);
+      }
+    });
+
+    it("拿掉上傳的照片：多一版、位置清空、檔案從資料庫刪除、網址馬上 404；舊的版本留著", async () => {
+      const site = await create();
+      for (const slot of ["hero", "gallery", "gallery", "gallery", "item-0"]) assert.equal((await upload(site, slot, "gps.jpg")).status, 303);
+      const before = state(site.slug);
+      const [first, second, third] = before.content.photos.gallery;
+      const hero = before.content.photos.hero.slice(7);
+      assert.equal((await send(site.host, `/_z/photo/${hero}`)).status, 200);
+
+      const response = await remove(site, "hero", { was: `upload:${hero}` });
+      assert.deepEqual([response.status, response.headers.location, response.headers["cache-control"], response.headers["set-cookie"]], [303, `/done/${site.slug}`, "no-store", undefined]);
+      const after = state(site.slug);
+      assert.deepEqual([after.live, after.versions.length, after.photos.length], [before.live + 1, before.versions.length + 1, before.photos.length - 1]);
+      assert.equal(after.content.photos.hero, "");
+      assert.deepEqual({ ...after.content, photos: null }, { ...before.content, photos: null });
+      assert.deepEqual(normalize(after.content), after.content);
+      tidy(after);
+      // 舊的版本一個字都沒變（還寫著那張照片的代號），但照片本身已經刪除，拿不到了。
+      assert.deepEqual(after.versions.slice(0, -1).map((row) => row.raw), before.versions.map((row) => row.raw));
+      assert.equal(after.versions.at(-2).content.photos.hero, `upload:${hero}`);
+      assert.equal(query(`SELECT COUNT(*) AS count FROM photos WHERE id = ${quote(hero)}`)[0].count, 0);
+      assert.equal((await send(site.host, `/_z/photo/${hero}`)).status, 404);
+      // 網站上那個位置回到沒有照片的樣子，其他照片還在。
+      const html = (await send(site.host)).text;
+      assert.ok(!html.includes(hero));
+      for (const ref of [first, second, third]) assert.ok(html.includes(`/_z/photo/${ref.slice(7)}`));
+      // 完成頁：那一列不見了，選單也不再說「已經有照片」。
+      const page = await ownerPage(site);
+      assert.ok(page.includes('<option value="hero">封面照片</option>'));
+      assert.doesNotMatch(page, /name="slot" value="hero"/);
+
+      // 相簿拿掉中間那一張：後面的往前補。
+      assert.equal((await remove(site, "gallery-1", { was: second })).status, 303);
+      assert.deepEqual(state(site.slug).content.photos.gallery, [first, third]);
+      assert.equal((await send(site.host, `/_z/photo/${second.slice(7)}`)).status, 404);
+      assert.equal((await send(site.host, `/_z/photo/${third.slice(7)}`)).status, 200);
+      // 在舊的分頁再按一次同一顆（位置現在放的是另一張）：不會拿錯。
+      const stale = await remove(site, "gallery-1", { was: second });
+      rejected(stale, "remove");
+      assert.deepEqual(state(site.slug).content.photos.gallery, [first, third]);
+      // 不帶 was 也可以（照位置拿）；品項的照片一樣。
+      assert.equal((await remove(site, "gallery-1")).status, 303);
+      assert.equal((await remove(site, "item-0")).status, 303);
+      const last = state(site.slug);
+      assert.deepEqual([last.content.photos.gallery, last.content.items.list[0].photo, last.photos.length], [[first], "", 1]);
+      tidy(last);
+      // 試用版的說明跟著留在網址上。
+      assert.equal((await remove(site, "gallery-0", { query: "?demo=1" })).headers.location, `/done/${site.slug}?demo=1`);
+      assert.equal(state(site.slug).photos.length, 0);
+    });
+
+    it("示意照片也可以拿掉，拿掉之後不會再自己放回來", async () => {
+      const site = await create();
+      const { hero, story } = state(site.slug).content.photos;
+      assert.match(hero, /^stock:/);
+      assert.match(story, /^stock:/);
+      // 網站上有沒有這張圖，看清單裡它是不是真照片（暫時的色塊不放）；不管有沒有，都可以從內容裡拿掉。
+      const shown = (ref) => STOCK[ref.slice(6)].kind === "photo";
+      assert.equal((await send(site.host)).text.includes(`/_z/stock/${hero.slice(6)}.jpg`), shown(hero));
+      assert.equal((await ownerPage(site)).includes(`name="was" value="${hero}"`), shown(hero));
+      assert.equal((await remove(site, "hero", { was: hero })).status, 303);
+      assert.deepEqual(state(site.slug).content.photos, { hero: "", story, gallery: [] });
+      assert.ok(!(await send(site.host)).text.includes(`/_z/stock/${hero.slice(6)}.jpg`));
+      // 之後再上傳、再拿掉別的照片，封面都還是空的。
+      assert.equal((await upload(site, "gallery", "edge200.jpg")).status, 303);
+      assert.equal(state(site.slug).content.photos.hero, "");
+      assert.equal((await remove(site, "story")).status, 303);
+      assert.equal((await remove(site, "gallery-0")).status, 303);
+      const now = state(site.slug);
+      assert.deepEqual(now.content.photos, { hero: "", story: "", gallery: [] });
+      assert.deepEqual([now.live, now.versions.length, now.photos.length], [5, 5, 0]);
+      const html = (await send(site.host)).text;
+      assert.doesNotMatch(html, /\/_z\/stock\/|\/_z\/photo\/|示意圖/);
+      // 已經沒有照片的位置：再拿一次是 400，不會多一版。
+      rejected(await remove(site, "hero"), "remove");
+      assert.equal(state(site.slug).versions.length, 5);
+      assert.doesNotMatch(await ownerPage(site), /現在放著的照片/);
+    });
+
+    it("只送公開那一版用到的照片：公開的版本不指著它，就算檔案還在也是 404", async () => {
+      const site = await create();
+      assert.equal((await upload(site, "hero", "plain.jpg")).status, 303);
+      const { content, live } = state(site.slug);
+      const id = content.photos.hero.slice(7);
+      assert.equal((await send(site.host, `/_z/photo/${id}`)).status, 200);
+      // 把公開的版本指回第 1 版（還沒有這張照片的那一版）：檔案還在資料庫裡，但網址是 404。
+      query(`UPDATE sites SET live_version = 1 WHERE slug = ${quote(site.slug)}`);
+      assert.equal(query(`SELECT COUNT(*) AS count FROM photos WHERE id = ${quote(id)}`)[0].count, 1);
+      assert.equal((await send(site.host, `/_z/photo/${id}`)).status, 404);
+      assert.ok(!(await send(site.host)).text.includes(id));
+      // 完成頁的張數也只算公開那一版用到的。
+      assert.ok((await ownerPage(site)).includes("還可以再放 12 張"));
+      query(`UPDATE sites SET live_version = ${live} WHERE slug = ${quote(site.slug)}`);
+      assert.equal((await send(site.host, `/_z/photo/${id}`)).status, 200);
+      // 內容裡只是「寫著」那串代號的文字不算：要放在照片的位置上才算。
+      force(site.slug, normalize({ ...content, photos: { ...content.photos, hero: "" }, tagline: `upload:${id}`, story: { ...content.story, text: `upload:${id}` } }));
+      assert.equal((await send(site.host, `/_z/photo/${id}`)).status, 404);
+      // 這時候再上傳一張：那張沒人用的照片跟著被清掉。
+      assert.equal((await upload(site, "gallery", "edge200.jpg")).status, 303);
+      assert.equal(query(`SELECT COUNT(*) AS count FROM photos WHERE id = ${quote(id)}`)[0].count, 0);
+      tidy(state(site.slug));
+    });
+
+    it("不是建立者、不是從後台送出、格式不對：都不會動到網站", async () => {
+      const site = await create();
+      const other = await create();
+      assert.equal((await upload(site, "hero", "plain.jpg")).status, 303);
+      const start = state(site.slug);
+      const unchanged = () => {
+        const now = state(site.slug);
+        assert.deepEqual([now.live, now.versions.length, now.photos], [start.live, start.versions.length, start.photos]);
+      };
+      const secret = site.cookie.split("=")[1];
+      for (const cookie of ["", `__Host-claim-${site.slug}=${"0".repeat(64)}`, other.cookie, `__Host-claim-${site.slug}=${other.cookie.split("=")[1]}`, `claim-${site.slug}=${secret}`]) {
+        const response = await remove(site, "hero", { cookie });
+        rejected(response, "owner");
+        assert.doesNotMatch(response.text, /<form|<script|拿掉/);
+      }
+      rejected(await remove(other, "hero", { cookie: site.cookie }), "owner");
+      for (const from of [
+        {},
+        { "sec-fetch-site": "cross-site", origin: "http://evil.test" },
+        { "sec-fetch-site": "same-site", origin: `http://${site.host}` },
+        { "sec-fetch-site": "same-site", origin: HOME },
+        { "sec-fetch-site": "none" },
+        { origin: "null" },
+        { origin: `http://${site.host}` },
+      ]) {
+        const response = await remove(site, "hero", { from });
+        assert.deepEqual([response.status, response.text], [403, ""], JSON.stringify(from));
+      }
+      // 位置不對、照片代號的寫法不對、對不上。
+      for (const slot of ["", "cover", "HERO", "gallery", "gallery-6", "gallery-00", "item-", "item-100", "item-9", "hero\n", "__proto__"]) rejected(await remove(site, slot), "remove");
+      for (const was of ["stock:food-1", `upload:${"0".repeat(32)}`, "upload:xyz", "https://evil.test/a.jpg", "<script>"]) rejected(await remove(site, "hero", { was }), "remove");
+      rejected(await remove(site, "", { fields: {} }), "remove");
+      // 不是一般表單、太長：不收。
+      rejected(await remove(site, "hero", { type: "multipart/form-data; boundary=x" }), "form");
+      rejected(await remove(site, "hero", { type: "application/json" }), "form");
+      rejected(await remove(site, "hero", { fields: { slot: "hero", junk: "x".repeat(20_000) } }), "form");
+      // 只收 POST、只在後台的網域。
+      assert.equal((await send(BASE, `/done/${site.slug}/photo/remove`, { headers: { cookie: site.cookie } })).status, 404);
+      assert.equal((await send(site.host, `/done/${site.slug}/photo/remove`, { method: "POST", headers: { cookie: site.cookie, ...SAME } })).status, 404);
+      assert.equal((await remove({ slug: "site-nothere1", cookie: site.cookie }, "hero")).status, 404);
+      for (const path of [`/done/${site.slug}/photo/remove/`, `/done/${site.slug}/photo/remove/x`, `/done/${site.slug}/remove`]) {
+        assert.equal((await send(BASE, path, { method: "POST", headers: { cookie: site.cookie, ...SAME, "content-type": "application/x-www-form-urlencoded", "content-length": "9" }, body: "slot=hero" })).status, 404, path);
+      }
+      unchanged();
+      // 錯誤頁還是完成頁，安全標頭一樣。
+      const failed = await remove(site, "story", { was: "upload:xyz" });
+      assert.ok(failed.text.includes("<h1>網站上線了</h1>") && failed.text.includes("data-photo-form"));
+      assert.match(failed.headers["content-security-policy"], /^default-src 'none'; .*; script-src 'self'$/);
+      // 最後確認真的可以拿掉。
+      assert.equal((await remove(site, "hero")).status, 303);
+    });
+
+    it("同時按很多次「拿掉」：只會拿掉一次", async () => {
+      const site = await create();
+      for (let index = 0; index < 4; index += 1) assert.equal((await upload(site, "gallery", "edge200.jpg")).status, 303);
+      const before = state(site.slug);
+      const was = before.content.photos.gallery[1];
+      const responses = await Promise.all(Array.from({ length: 8 }, () => remove(site, "gallery-1", { was })));
+      assert.equal(responses.filter((response) => response.status === 303).length, 1);
+      for (const response of responses) assert.ok([303, 400, 503].includes(response.status), String(response.status));
+      const after = state(site.slug);
+      assert.deepEqual(after.content.photos.gallery, before.content.photos.gallery.filter((ref) => ref !== was));
+      assert.deepEqual([after.versions.length, after.photos.length], [before.versions.length + 1, 3]);
+      tidy(after);
+    });
+  });
+
+  describe("標題下面的說明", () => {
+    it("範例、只用客戶的字、AI 忙不過來，各說各的；代號是固定的", () => {
+      assert.deepEqual([noteFor("ai"), noteFor("sample"), noteFor("fallback"), noteFor("fallback", "quota"), noteFor("fallback", "busy"), noteFor("fallback", "invalid"), noteFor("fallback", "error"), noteFor("x"), noteFor()], ["", "sample", "own", "busy", "busy", "own", "own", "", ""]);
+      assert.deepEqual(["sample", "own", "busy", "", "x", "__proto__", undefined].map(noteQuery), ["?demo=1", "?demo=own", "?demo=busy", "", "", "", ""]);
+      assert.deepEqual(["1", "own", "busy", "", "2", "sample", "true", null, undefined, "__proto__", "constructor"].map(readNote), ["sample", "own", "busy", "", "", "", "", "", "", "", ""]);
+      assert.match(NOTES.sample, /^試用版：AI 還沒接上。.*範例/);
+      // 另外兩句不提「範例」，也不說 AI 還沒接上。
+      for (const key of ["own", "busy"]) {
+        assert.doesNotMatch(NOTES[key], /範例|試用版|還沒接上/);
+        assert.match(NOTES[key], /你自己寫的/);
+      }
+      assert.match(NOTES.busy, /AI 現在忙不過來/);
+      assert.doesNotMatch(NOTES.own, /AI/);
+    });
+
+    it("donePage()：只認得固定的代號", async () => {
+      const content = normalize({ name: "店", hero: { headline: ["標題"] } });
+      const text = async (options) => (await donePage({ content, url: "http://x.sites.test/", ...options })).text();
+      for (const key of ["sample", "own", "busy"]) assert.ok((await text({ note: key })).includes(`<h1>網站上線了</h1>\n<p class="note small">${NOTES[key]}</p>`), key);
+      for (const note of ["", "x", "<script>alert(1)</script>", "__proto__", "toString"]) assert.doesNotMatch(await text({ note }), /class="note|<script>alert|toString/);
+      // 舊的寫法（simulated）等於範例那一句。
+      assert.ok((await text({ simulated: true })).includes(NOTES.sample));
+      assert.doesNotMatch(await text({ simulated: false }), /class="note/);
+    });
+
+    it("生成後的網址帶著對的代號；網址上寫別的字不會出現在頁面上", async () => {
+      const sample = await create(PROMPTS.food);
+      const own = await create(PROMPTS.none);
+      const where = async (prompt) => (await send(BASE, "/", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", ...SAME }, body: new URLSearchParams({ prompt }).toString() })).headers.location;
+      assert.match(await where(PROMPTS.food), /^\/done\/site-[a-z2-9]{8}\?demo=1$/);
+      assert.match(await where(PROMPTS.none), /^\/done\/site-[a-z2-9]{8}\?demo=own$/);
+      const sampled = await ownerPage(sample, "?demo=1");
+      assert.ok(sampled.includes(NOTES.sample));
+      // 只用客戶自己寫的字做的網站：不說「範例」。
+      const mine = await ownerPage(own, "?demo=own");
+      assert.ok(mine.includes(`<p class="note small">${NOTES.own}</p>`));
+      assert.doesNotMatch(mine, /範例|試用版/);
+      assert.ok(mine.includes(`action="/done/${own.slug}/photo?demo=own"`));
+      assert.ok((await ownerPage(own, "?demo=busy")).includes(NOTES.busy));
+      // 上傳成功、失敗，代號都跟著。
+      const form = multipart([["slot", "hero"], ["photo", { bytes: file("plain.jpg") }]]);
+      const headers = { "content-type": form.type, "content-length": String(form.body.length), cookie: own.cookie, ...SAME };
+      assert.equal((await send(BASE, `/done/${own.slug}/photo?demo=own`, { method: "POST", headers, body: form.body })).headers.location, `/done/${own.slug}?demo=own`);
+      assert.ok((await ownerPage(own, "?demo=own")).includes(`action="/done/${own.slug}/photo/remove?demo=own"`));
+      assert.ok((await send(BASE, `/done/${own.slug}/photo?demo=busy`, { method: "POST", headers: { ...headers, "content-length": "0" } })).text.includes(NOTES.busy));
+      // 不認得的值：沒有說明，網址上的字一個都不會出現在頁面或轉址裡。
+      for (const value of ["", "2", "sample", "true", "%3Cscript%3Ealert(1)%3C/script%3E", "EVIL-MARKER", "own&demo=1", "1%0d%0aSet-Cookie:x=1"]) {
+        const page = await send(BASE, `/done/${own.slug}?demo=${value}`, { headers: { cookie: own.cookie } });
+        assert.equal(page.status, 200, value);
+        if (value !== "own&demo=1") assert.doesNotMatch(page.text, /class="note/, value);
+        assert.doesNotMatch(page.text, /EVIL-MARKER|alert\(1\)|Set-Cookie|demo=(?!own"|1"|busy")/, value);
+        const moved = await send(BASE, `/done/${own.slug}/photo?demo=${value}`, { method: "POST", headers, body: form.body });
+        assert.equal(moved.status, 303, value);
+        assert.match(moved.headers.location, new RegExp(`^/done/${own.slug}(\\?demo=own)?$`), value);
+        assert.equal(moved.headers["set-cookie"], undefined);
+      }
     });
   });
 });

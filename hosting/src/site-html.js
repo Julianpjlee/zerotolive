@@ -25,7 +25,7 @@ ${block.lead ? `<p class="lead">${escape(block.lead)}</p>` : ""}
 
 // 照片。ref 只有兩種寫法（normalize() 已經檢查過，這裡再對一次，對不上就當作沒有照片）：
 // - stock:<代號>　內建示意照片，檔案在 public/_z/stock/<代號>.jpg。一定帶「示意圖」標籤，
-//   免得訪客以為是這家店的實際商品或作品。
+//   免得訪客以為是這家店的實際商品或作品。清單裡 kind 不是 "photo" 的（暫時的色塊）當作沒有照片。
 // - upload:<32 個十六進位字元>　客戶上傳的照片，網址 /_z/photo/<代號>，沒有標籤。
 // 外框（.photo）的長寬比由 CSS 決定，圖片用 object-fit:cover 填滿，所以載入前後版面不會跳動。
 // width、height 是這個位置的比例；示意照片在清單裡有寫實際尺寸時用實際尺寸。
@@ -39,6 +39,8 @@ function source(ref, alt) {
   const id = ref.slice(6);
   if (!Object.hasOwn(STOCK, id) || !/^[a-z0-9-]+$/.test(id)) return null;
   const entry = STOCK[id];
+  // 還沒換成真照片的暫時色塊不放上網站：當作沒有照片，維持原本的圖案。
+  if (entry.kind !== "photo") return null;
   return { src: `/_z/stock/${id}.jpg`, alt: entry.alt, stock: true, width: entry.width, height: entry.height };
 }
 
@@ -99,11 +101,12 @@ function info(content) {
     .join("")}</dl>`;
 }
 
-function header(content, links) {
+// key：手機上唯一留在右上角的那個連結（桌機上加粗）。有聯絡區塊時是聯絡，沒有時是這個版型最主要的那一區。
+function header(content, links, key) {
   return `<header class="top">
 <div class="wrap">
 <a class="brand" href="#top"><span class="mark" aria-hidden="true">${first(content.name)}</span><span class="brand-name">${escape(content.name)}</span></a>
-<nav aria-label="主要選單">${links.map(([id, label]) => `<a href="#${id}">${label}</a>`).join("")}</nav>
+<nav aria-label="主要選單">${links.map(([id, label]) => `<a${id === key ? ' class="key"' : ""} href="#${id}">${label}</a>`).join("")}</nav>
 </div>
 </header>`;
 }
@@ -161,7 +164,7 @@ ${tags(item.tags)}`;
 // 品項的照片只會是客戶上傳的（normalize() 不讓示意照片放在品項上）。
 // shots：這一區有沒有任何一項有照片。有的話整區改成「上面一張圖」的排法，
 // 沒有照片的那幾項在同一個位置放同樣大小的色塊與圖示，整排才會對齊。
-const itemPhoto = (item, size, className = "") => photo(item.photo, `${item.name} 的照片`, { ...size, className });
+const itemPhoto = (item, size, className = "") => photo(item.photo, item.name, { ...size, className });
 
 const ITEM = {
   // 餐飲：拱形色塊加圖示；沒有合適的圖示就放名稱的第一個字。有照片時照片填滿拱形。
@@ -177,22 +180,23 @@ ${
 </li>`;
   },
   // 服務業：一格一項，上面是圖示；有照片時上面是一張橫的照片。
-  service: (item, index, shots) => {
+  // 同一區有的有照片、有的沒有：沒有的那幾項加上 no-photo，桌機放一塊同樣大小的色塊，
+  // 平板與手機退回原本的小圖示（整片空白的色塊在窄螢幕上太佔位置）。
+  // solo：前後湊不成一對的那張照片，平板上單獨佔一整列（見 items()）。
+  service: (item, index, shots, solo) => {
     const mark = item.icon ? icon(item.icon) : `0${index + 1}`;
-    return `<li class="row">
-${
-  shots
-    ? itemPhoto(item, { width: 900, height: 600 }, "shot") || `<div class="shot blank" aria-hidden="true">${mark}</div>`
-    : `<span class="badge" aria-hidden="true">${mark}</span>`
-}
+    const shot = shots ? itemPhoto(item, { width: 900, height: 600 }, "shot") : "";
+    return `<li class="row${shots && !shot ? " no-photo" : ""}${solo ? " solo" : ""}">
+${shots ? shot || `<div class="shot blank" aria-hidden="true">${mark}</div>` : `<span class="badge" aria-hidden="true">${mark}</span>`}
 <div class="row-body">${itemText(item)}</div>
 </li>`;
   },
   // 個人作品：大數字加一小塊圖樣；有照片時圖樣換成一張大圖。
-  portfolio: (item, index, shots) => {
+  portfolio: (item, index, shots, solo) => {
     const pattern = `pattern-${(index % 3) + 1}`;
-    return `<li class="row">
-${shots ? itemPhoto(item, { width: 900, height: 675 }, "shot") || `<div class="shot blank ${pattern}" aria-hidden="true">${item.icon ? icon(item.icon) : ""}</div>` : ""}
+    const shot = shots ? itemPhoto(item, { width: 900, height: 675 }, "shot") : "";
+    return `<li class="row${shots && !shot ? " no-photo" : ""}${solo ? " solo" : ""}">
+${shots ? shot || `<div class="shot blank ${pattern}" aria-hidden="true">${item.icon ? icon(item.icon) : ""}</div>` : ""}
 <span class="number" aria-hidden="true">0${index + 1}</span>
 ${shots ? "" : `<span class="badge ${pattern}" aria-hidden="true">${item.icon ? icon(item.icon) : ""}</span>`}
 <div class="row-body">${itemText(item)}</div>
@@ -203,11 +207,19 @@ ${shots ? "" : `<span class="badge ${pattern}" aria-hidden="true">${item.icon ? 
 function items(content) {
   const { list } = content.items;
   if (!list.length) return "";
-  const shots = list.some((item) => source(item.photo, ""));
+  const has = list.map((item) => Boolean(source(item.photo, "")));
+  const shots = has.includes(true);
+  // 兩欄的排法裡，沒有照片的項目自己佔一列，有照片的兩兩一排；
+  // 連續幾張照片是單數時，最後一張湊不成對，標成 solo 讓它佔滿一列。
+  let run = 0;
+  const solo = has.map((photo, index) => {
+    run = photo ? run + 1 : 0;
+    return photo && !has[index + 1] && run % 2 === 1;
+  });
   return `<section class="items" aria-labelledby="items">
 <div class="wrap">
 ${heading(content.items, "items")}
-<ol class="item-list count-${list.length}${shots ? " has-photos" : ""}">${list.map((item, index) => ITEM[content.template](item, index, shots)).join("")}</ol>
+<ol class="item-list count-${list.length}${shots ? " has-photos" : ""}">${list.map((item, index) => ITEM[content.template](item, index, shots, solo[index])).join("")}</ol>
 </div>
 </section>`;
 }
@@ -215,15 +227,15 @@ ${heading(content.items, "items")}
 // 照片區：只放客戶自己上傳的照片（normalize() 不讓示意照片進來）。
 // 餐飲是「店內照片」，服務業是「實際照片」；個人作品是「作品」，緊接在第一個畫面後面，是那個版型的主角。
 const GALLERY = {
-  food: { title: "店內照片", alt: "的店內照片" },
-  service: { title: "實際照片", alt: "的實際照片" },
+  food: { title: "店內照片", alt: "的相簿照片" },
+  service: { title: "實際照片", alt: "的相簿照片" },
   portfolio: { title: "作品", alt: "的作品" },
 };
 
 function gallery(content) {
   const { title, alt } = GALLERY[content.template];
   const shots = content.photos.gallery
-    .map((ref, index) => photo(ref, `${content.name} ${alt} ${index + 1}`, index === 0 ? { width: 1200, height: 900 } : { width: 800, height: 600 }))
+    .map((ref, index) => photo(ref, `${content.name}${alt} ${index + 1}`, index === 0 ? { width: 1200, height: 900 } : { width: 800, height: 600 }))
     .filter(Boolean);
   if (!shots.length) return "";
   return `<section class="gallery" aria-labelledby="gallery">
@@ -239,7 +251,7 @@ function story(content) {
   if (!text) return "";
   // 個人作品不放金句，改成一段大字。
   const showQuote = quote.length > 0 && content.template !== "portfolio";
-  const shot = photo(content.photos.story, `${content.name} 的照片`, { width: 960, height: 1200 });
+  const shot = photo(content.photos.story, `${content.name}的故事照片`, { width: 960, height: 1200 });
   const body = `${showQuote ? `<div class="quote"><p>${quote.map((line) => `<span>${escape(line)}</span>`).join("")}</p></div>` : ""}
 <div class="story-text">
 ${eyebrow(content.story.eyebrow, title)}
@@ -307,7 +319,7 @@ const archSize = (name) => {
 };
 
 // 第一個畫面的照片。有照片時取代原本的圖案（拱門招牌、圓盤），服務業的項目清單縮小疊在照片下緣。
-const heroPhoto = (content, size) => photo(content.photos.hero, `${content.name} 的照片`, { ...size, eager: true });
+const heroPhoto = (content, size) => photo(content.photos.hero, `${content.name}的照片`, { ...size, eager: true });
 
 const panel = (content) =>
   content.items.list.length
@@ -345,11 +357,12 @@ export function siteBody(content, home) {
   // 個人作品有作品照片時，第一顆按鈕帶去作品。
   const targets = content.template === "portfolio" && blocks.gallery ? ["gallery", "contact"] : ["items", "contact"];
   const buttons = targets.filter((id) => blocks[id]).map((id) => [id, BUTTONS[content.template][id]]);
+  const key = blocks.contact ? "contact" : (buttons[0]?.[0] ?? order[0]);
   const shot = heroPhoto(content, HERO_SIZE[content.template]);
   const art = shot ? HERO_PHOTO[content.template](shot, content) : ART[content.template](content);
 
   return `<div class="site t-${content.template} p-${content.palette}">
-${header(content, links)}
+${header(content, links, key)}
 <main>
 ${hero(content, art, buttons, shot)}
 ${order.map((id) => blocks[id]).join("\n")}

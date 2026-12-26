@@ -166,6 +166,9 @@ const PLACE_LABELS = {
   portfolio: { address: "所在地", hours: "方便聯絡的時間" },
 };
 
+// 資訊列最多幾列，和 src/content.js 的 normalize() 一樣（測試會對）。
+export const INFO_MAX = 6;
+
 // 預設的示意照片：餐飲與服務業放「<版型>-1」當主視覺、「<版型>-2」放在故事旁邊，清單裡有才放。
 // 個人作品不放（訪客會以為那是本人的作品）。照片永遠由這裡決定，AI 不能選。
 function defaultPhotos(template) {
@@ -201,20 +204,27 @@ export async function generate(env, { prompt, contact = "", address = "", hours 
   const template = Object.hasOwn(TEMPLATES, content.template) ? content.template : "service";
   // 客戶自己填了，就不再放範例（或 AI）寫的地區與時間，免得兩邊對不上。
   const labels = PLACE_LABELS[template];
+  // 客戶自己填的三列（地址、時間、聯絡方式）。
+  const own = [];
   if (address) {
     info = info.filter((row) => !/所在地|服務範圍|地區|地址/.test(row.label));
-    info.push({ label: labels.address, value: address });
+    own.push({ label: labels.address, value: address });
     missing = missing.filter((item) => !/地址|地區/.test(item));
   }
   if (hours) {
     info = info.filter((row) => !/時間/.test(row.label));
-    info.push({ label: labels.hours, value: hours });
+    own.push({ label: labels.hours, value: hours });
     missing = missing.filter((item) => !/時間/.test(item));
   }
   // AI 自己寫的「缺聯絡方式」不留：有填就不缺，沒填就用下面固定的那一句提醒一次。
   if (source === "ai") missing = missing.filter((item) => !/聯絡|電話/.test(item));
-  if (contact) info.push({ label: "聯絡方式", value: contact });
+  if (contact) own.push({ label: "聯絡方式", value: contact });
   else missing.unshift("聯絡方式（電話、LINE 或 IG）");
+  // 資訊最多 INFO_MAX 列（normalize() 會把多的切掉）。客戶自己填的一定要留著，所以先把範例或 AI 寫的
+  // 切到「剩下的列數」，再接上客戶的；順序不變（事實在前、地址與時間、聯絡方式在最後）。
+  // 先過一次 normalize()：它會丟掉空的、格式不對的列，切的時候才不會被那些列佔掉位置。
+  const kept = normalize({ name: "x", hero: { headline: ["x"] }, info })?.info ?? [];
+  info = [...kept.slice(0, Math.max(0, INFO_MAX - own.length)), ...own];
   const photos = defaultPhotos(template);
   return { content: normalize({ ...content, info, missing, photos }), simulated: source !== "ai", source, ...extra };
 }

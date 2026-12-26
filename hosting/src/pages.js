@@ -1,8 +1,10 @@
 import { TEMPLATES } from "./content.js";
 import { escape, page } from "./html.js";
-import { CONTACT_MAX, EXTRA_MAX, GALLERY_MAX, PHOTO_MAX, PHOTOS_PER_SITE, PROMPT_MAX } from "./limits.js";
+import { CONTACT_MAX, EXTRA_MAX, GALLERY_MAX, PHOTO_MAX, PHOTOS_PER_SITE, PHOTOS_SITE_BYTES, PROMPT_MAX } from "./limits.js";
+import { photoSlots } from "./photos.js";
 import { THEME } from "./site-css.js";
 import { siteBody } from "./site-html.js";
+import { STOCK } from "./stock.js";
 
 export function createPage({ prompt = "", contact = "", address = "", hours = "", error = "" } = {}, status = 200) {
   return page({
@@ -42,45 +44,98 @@ select:focus,input[type=file]:focus{outline:3px solid #a7f3d0;border-color:#0478
 .todo form button{margin-top:1.25rem}
 .todo form button:disabled{opacity:.6;cursor:progress}
 .todo .error{margin-top:1rem}
+.todo h3{font-size:1rem;margin:1.75rem 0 0}
+.todo .placed{list-style:none;margin:.5rem 0 0;padding:0}
+.todo .placed li{display:flex;justify-content:space-between;align-items:center;gap:1rem;margin:0;padding:.625rem 0;border-bottom:1px solid #e4e4e7}
+.todo .placed form{flex:none}
+.todo .placed button{width:auto;margin:0;padding:.375rem 1rem;font-size:.875rem;color:#b91c1c;background:#fff;border:1px solid #fca5a5;border-radius:999px}
+.todo .placed button:hover{background:#fef2f2}
 `;
 
-const placed = (ref) => (ref.startsWith("upload:") ? "（已經有照片，會換成新的）" : "");
+// 完成頁標題下面那句說明。內容怎麼來的，就老實說哪一句；代號是固定的這幾個，網址上寫別的一律當作沒有。
+// - sample：沒有接 AI，用的是事先寫好的範例（試用階段）。
+// - own：只用了客戶自己寫的字（沒有接 AI 又對不到範例，或 AI 沒有寫出能用的內容）。
+// - busy：AI 當天額度用完或暫時沒有容量，先只用客戶自己寫的字。
+export const NOTES = {
+  sample: "試用版：AI 還沒接上。現在網站上的店名和文案是事先寫好的範例，不是照你寫的話產生的。",
+  own: "這個網站上的字都是你自己寫的那幾句，我們沒有多寫任何內容。",
+  busy: "AI 現在忙不過來，所以網站先只用你自己寫的那幾句，我們沒有多寫任何內容。",
+};
+// 網址上的寫法（?demo=…）。sample 沿用原本的 1。
+const NOTE_CODES = { sample: "1", own: "own", busy: "busy" };
+
+// generate() 的 source／reason → 哪一句說明。AI 寫的（source 是 "ai"）沒有說明。
+export function noteFor(source, reason) {
+  if (source === "sample") return "sample";
+  if (source === "fallback") return reason === "quota" || reason === "busy" ? "busy" : "own";
+  return "";
+}
+export const noteQuery = (note) => (Object.hasOwn(NOTE_CODES, note) ? `?demo=${NOTE_CODES[note]}` : "");
+export const readNote = (value) => Object.keys(NOTE_CODES).find((note) => NOTE_CODES[note] === value) ?? "";
+
+const megabytes = (bytes) => `${Math.round(bytes / 100_000) / 10} MB`;
+const placed = (ref) => (ref ? "（已經有照片，會換成新的）" : "");
 
 // 「放上自己的照片」的表單，只給建立網站的那個瀏覽器。沒有腳本也能用（小的照片直接送出）；
 // 有腳本時 /_z/upload.js 會先把太大的照片縮小。品項的名稱是客戶的字，一樣經過 escape()。
-function photoForm({ slug, content, photos, simulated }) {
-  const left = Math.max(0, PHOTOS_PER_SITE - photos);
+// 下面列出現在放著的每一張照片，各有一顆「拿掉」（一般的表單，不需要腳本）。
+function photoForm({ slug, content, usage, note }) {
+  const query = noteQuery(note);
+  const left = Math.max(0, PHOTOS_PER_SITE - usage.count);
+  const upload = (ref) => ref.startsWith("upload:");
   const options = [
-    `<option value="hero">封面照片${placed(content.photos.hero)}</option>`,
-    `<option value="story">關於區塊的照片${placed(content.photos.story)}</option>`,
+    `<option value="hero">封面照片${placed(upload(content.photos.hero))}</option>`,
+    `<option value="story">關於區塊的照片${placed(upload(content.photos.story))}</option>`,
     `<option value="gallery"${content.photos.gallery.length >= GALLERY_MAX ? " disabled" : ""}>相簿（作品或店內照片）（${content.photos.gallery.length}／${GALLERY_MAX}）</option>`,
-    ...content.items.list.map((item, index) => `<option value="item-${index}">品項「${escape(item.name)}」的照片${placed(item.photo)}</option>`),
+    ...content.items.list.map((item, index) => `<option value="item-${index}">品項「${escape(item.name)}」的照片${placed(upload(item.photo))}</option>`),
   ].join("\n");
-  const size = `${Math.round(PHOTO_MAX / 100_000) / 10} MB`;
+  const where = (slot) => {
+    if (slot === "hero") return "封面照片";
+    if (slot === "story") return "關於區塊的照片";
+    const index = Number(slot.split("-")[1]);
+    return slot.startsWith("gallery-") ? `相簿第 ${index + 1} 張` : `品項「${escape(content.items.list[index].name)}」的照片`;
+  };
+  // slot 與 was 都是我們自己組的字（位置的代號、通過 normalize() 的照片代號），一樣經過 escape()。
+  // 只列出網站上真的看得到的：還沒換成真照片的示意照片（kind 不是 "photo"）網站上不放，這裡也就不列。
+  const shown = ({ ref }) => !ref.startsWith("stock:") || STOCK[ref.slice(6)]?.kind === "photo";
+  const rows = photoSlots(content)
+    .filter(shown)
+    .map(
+      ({ slot, ref }) => `<li><span>${where(slot)}${ref.startsWith("stock:") ? "<span class=\"muted small\">（示意照片）</span>" : ""}</span>
+<form method="post" action="/done/${slug}/photo/remove${query}"><input type="hidden" name="slot" value="${escape(slot)}"><input type="hidden" name="was" value="${escape(ref)}"><button type="submit">拿掉</button></form></li>`,
+    )
+    .join("\n");
   return `<div class="todo">
 <h2>放上自己的照片</h2>
-<p class="muted small">照片會馬上出現在網站上。這個網站還可以再放 ${left} 張（最多 ${PHOTOS_PER_SITE} 張，換掉的也算）。</p>
-${
-  left
-    ? `<form method="post" action="/done/${slug}/photo${simulated ? "?demo=1" : ""}" enctype="multipart/form-data" data-photo-form>
+<p class="muted small">照片會馬上出現在網站上。這個網站還可以再放 ${left} 張（最多 ${PHOTOS_PER_SITE} 張、合計 ${megabytes(PHOTOS_SITE_BYTES)}，現在用了 ${megabytes(usage.bytes)}；換掉或拿掉的不算）。</p>
+<form method="post" action="/done/${slug}/photo${query}" enctype="multipart/form-data" data-photo-form>
 <label for="slot">要放在哪裡？</label>
 <select id="slot" name="slot">
 ${options}
 </select>
 <label for="photo">選一張照片</label>
 <input id="photo" name="photo" type="file" accept="image/jpeg,image/png,image/webp" required>
-<p class="muted small hint">可以用 JPEG、PNG 或 WebP，一張最大 ${size}。手機拍的照片通常比較大，我們會先在你的瀏覽器裡縮小再上傳；如果還是太大，請先自己縮小。照片裡的拍攝地點、手機型號等資訊，存檔前都會拿掉。請只放你自己拍的、或有權使用的照片。</p>
+<p class="muted small hint">可以用 JPEG、PNG 或 WebP，一張最大 ${megabytes(PHOTO_MAX)}。手機拍的照片通常比較大，我們會先在你的瀏覽器裡縮小再上傳；如果還是太大，請先自己縮小。存檔前會移除拍攝地點、裝置等隱藏資訊。請只放你自己拍的、或有權使用的照片。</p>
 <button type="submit">放上照片</button>
-</form>`
+</form>
+${
+  rows
+    ? `<h3>現在放著的照片</h3>
+<p class="muted small">拿掉之後，照片馬上從網站上消失，檔案也會刪除（訪客的瀏覽器最多再留一天）。示意照片拿掉後不會再自己放回來。</p>
+<ul class="placed">
+${rows}
+</ul>`
     : ""
 }
 </div>`;
 }
 
 // owner：這個瀏覽器是不是建立網站的那一個。不是的話只顯示網址，不顯示還沒提供的資料，也沒有照片表單。
-// slug、photos（已經上傳幾張）：有給 slug 才顯示照片表單。error：上傳失敗時的說明。
-export function donePage({ content, url, simulated, owner = false, slug = "", photos = 0, error = "", status = 200 }) {
+// slug、usage（{ count, bytes }：現在用了幾張、多少位元組）：有給 slug 才顯示照片表單。error：上傳失敗時的說明。
+// note：標題下面的說明是哪一句（NOTES 的代號）。simulated 是舊的寫法，等於 note: "sample"。
+export function donePage({ content, url, note = "", simulated = false, owner = false, slug = "", usage = { count: 0, bytes: 0 }, error = "", status = 200 }) {
   const upload = owner && Boolean(slug);
+  const which = Object.hasOwn(NOTES, note) ? note : simulated ? "sample" : "";
   const response = page({
     status,
     form: true,
@@ -89,12 +144,12 @@ export function donePage({ content, url, simulated, owner = false, slug = "", ph
     head: upload ? `<script src="/_z/upload.js" defer></script>` : "",
     body: `<main>
 <h1>網站上線了</h1>
-${simulated ? `<p class="note small">試用版：AI 還沒接上。現在網站上的店名和文案是事先寫好的範例，不是照你寫的話產生的。</p>` : ""}
+${which ? `<p class="note small">${NOTES[which]}</p>` : ""}
 <p class="muted">「${escape(content.name)}」的網站做好了（${TEMPLATES[content.template].label}版型）。網址在下面，現在就能打開，也可以直接傳給別人。</p>
 <a class="address" href="${escape(url)}">${escape(url)}</a>
 <a class="button" href="${escape(url)}">打開我的網站</a>
 ${error ? `<p class="error" role="alert">${escape(error)}</p>` : ""}
-${upload ? photoForm({ slug, content, photos, simulated }) : ""}
+${upload ? photoForm({ slug, content, usage, note: which }) : ""}
 ${
   owner && content.missing.length
     ? `<div class="todo">

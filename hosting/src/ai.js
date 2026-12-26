@@ -1,6 +1,6 @@
 import { normalize, TEMPLATES } from "./content.js";
 import { deriveName, RULES } from "./generate.js";
-import { addressLike, contactLike, grounded, hoursLike, literal, makeSource, sharesWords, squash, tight, violations } from "./grounding.js";
+import { addressLike, contactLike, fold, grounded, hoursLike, literal, makeSource, sharesWords, squash, violations } from "./grounding.js";
 import { ICONS } from "./icons.js";
 import { PROMPT_MAX } from "./limits.js";
 
@@ -565,6 +565,75 @@ const short = (value) => {
   return chars.length > 30 ? `${chars.slice(0, 30).join("")}…` : text;
 };
 
+// —— 資訊列的值：從客戶的話裡把「他自己打的那一段」找出來 ——
+//
+// 模型說「把電話改成 X」時，X 不直接用。我們在客戶的話（raw）裡找 X（只容許空白、全形半形、大小寫不同），
+// 找到之後放上去的是客戶原文的那一段，而且頭尾要落在「詞」的邊界上：
+// - 模型把一串英數字切了一半（0912-345-678 只抄到 0912-345-67），就往外補到整串。
+// - 聯絡方式（或看起來像聯絡方式的值）還要是完整的一段：前後必須是空白、中文或標點。
+//   客戶寫的是 a@b.co?bcc=x 這種黏著別的東西的字，就不改。
+// 找不到或不符合就回傳 ""。
+const CJK = /[\p{Script=Han}\p{Script=Bopomofo}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+const NUMERAL = /[零一二兩三四五六七八九十百千萬億]/u;
+// 會連成一串的字：字母（中文除外）、數字、中文數字。
+const isCore = (char) => char !== undefined && (/[\p{Nd}]/u.test(char) || NUMERAL.test(char) || (/\p{L}/u.test(char) && !CJK.test(char)));
+const isDigit = (char) => char !== undefined && /\p{Nd}/u.test(char);
+// 夾在兩個字中間時算同一串的符號：帳號、Email、電話裡的；冒號、斜線、波浪號只有夾在數字中間才算（10:00–18:00）。
+const joins = (before, char, after) =>
+  isCore(before) && isCore(after) && (/[._+\-–—@]/.test(char) || (/[:：/~～]/.test(char) && isDigit(before) && isDigit(after)));
+// 一段聯絡方式的前後可以是什麼：開頭或結尾、空白、中文、全形標點、括號。
+// 半形的句點、逗號、問號這些，後面（beyond）要是結尾、空白或中文才算標點（a@b.co?bcc=x 的問號不算）。
+const edge = (char, beyond) =>
+  char === undefined ||
+  /\s/.test(char) ||
+  CJK.test(char) ||
+  /[，。、；：！？「」『』（）()]/.test(char) ||
+  (/[.,;:!?]/.test(char) && (beyond === undefined || /\s/.test(beyond) || CJK.test(beyond)));
+const foldChar = (char) => fold(char).replace("周", "週");
+
+export function quoteFrom(raw, value, contact = false) {
+  if (typeof raw !== "string" || typeof value !== "string") return "";
+  const chars = [...raw];
+  const target = [...value].map(foldChar).join("").replace(/\s+/g, "");
+  if (!target) return "";
+  for (let from = 0; from < chars.length; from += 1) {
+    if (/\s/.test(chars[from])) continue;
+    // 從 from 開始一個字一個字比，空白跳過。
+    let rest = target;
+    let to = from;
+    while (rest && to < chars.length) {
+      const piece = /\s/.test(chars[to]) ? "" : foldChar(chars[to]);
+      if (!rest.startsWith(piece)) break;
+      rest = rest.slice(piece.length);
+      to += 1;
+    }
+    if (rest) continue;
+    while (to > from && /\s/.test(chars[to - 1])) to -= 1;
+    // 往外補到整串。
+    let start = from;
+    for (;;) {
+      if (isCore(chars[start]) && isCore(chars[start - 1])) start -= 1;
+      else if (start >= 2 && joins(chars[start - 2], chars[start - 1], chars[start])) start -= 2;
+      else break;
+    }
+    if (chars[start - 1] === "@" || (chars[start - 1] === "+" && isDigit(chars[start]))) start -= 1;
+    let end = to;
+    for (;;) {
+      if (isCore(chars[end - 1]) && isCore(chars[end])) end += 1;
+      else if (end + 1 < chars.length && joins(chars[end - 1], chars[end], chars[end + 1])) end += 2;
+      else break;
+    }
+    const found = chars.slice(start, end).join("").trim();
+    if (contact || contactLike(found)) {
+      if (!edge(chars[start - 1]) || !edge(chars[end], chars[end + 1])) continue;
+      const count = (mark) => found.split(mark).length - 1;
+      if (count("(") !== count(")") || count("（") !== count("）")) continue;
+    }
+    return found;
+  }
+  return "";
+}
+
 // 把模型給的修改套到 draft 上。每一項都先檢查：不認得的、對不到的、帶著客戶沒寫過的事實的，都跳過。
 // 回傳被跳過的說明（中文，給客戶看的）。
 function applyOps(draft, ops, { max, check, message }) {
@@ -663,15 +732,16 @@ function applyOps(draft, ops, { max, check, message }) {
         const label = CONTACT_LABEL.test(op.label.trim()) ? "聯絡方式" : op.label.trim();
         const known = INFO_LABELS.includes(label) || draft.info.some((row) => row.label === label) || grounded(label, message);
         // 值必須是客戶這句話裡的原文（只容許空白不同），聯絡方式也可以，因為是客戶自己寫的。
-        const copied = tight(op.value) !== "" && message.tight.includes(tight(op.value));
+        // 放上去的是「客戶自己打的那一段」，不是模型抄的：模型少抄一碼的電話會被補回完整的那一串，補不回來就不改。
+        const copied = quoteFrom(message.raw, op.value, label === "聯絡方式");
         if (!known || !copied) {
           fail(`資訊「${short(label)}」沒有改：要放上去的字請直接寫給我`);
           break;
         }
         const row = draft.info.find((item) => item.label === label);
-        if (row) row.value = op.value.trim();
+        if (row) row.value = copied;
         else if (draft.info.length >= max.info.count) fail(`資訊「${short(label)}」沒有新增：已經有 ${max.info.count} 列`);
-        else draft.info.push({ label, value: op.value.trim() });
+        else draft.info.push({ label, value: copied });
         break;
       }
       case "info.remove": {
@@ -776,7 +846,7 @@ export async function proposeEdit(env, content, message) {
 
   const draft = structuredClone(base);
   const check = (text) => trusted(text) || violations(text, source).length === 0;
-  const skipped = applyOps(draft, Array.isArray(value.ops) ? value.ops : [], { max: limits(), check, message: messageSource });
+  const skipped = applyOps(draft, Array.isArray(value.ops) ? value.ops : [], { max: limits(), check, message: { ...messageSource, raw: said } });
   const cleaned = normalize(draft);
   if (!cleaned) return refuse("ungrounded", { skipped, meta });
   // 同一套檢查再跑一次整份內容。正常情況下不會刪到東西；真的刪到了（例如被切短的字），整個修改都不套用。

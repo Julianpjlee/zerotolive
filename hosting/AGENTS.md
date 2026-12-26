@@ -15,7 +15,7 @@
 - 上線後不改已經存在的 migration，改資料表時新增檔案。
 - 入口檔 `src/index.js` 只能匯出 Worker 本身，共用常數放別的檔案（長度上限在 `src/limits.js`）。
 - 完成前執行 `npm test`（會啟動本機的 Workers 執行環境與 D1；三個測試檔一個接一個跑，分別用 8799、8798，照片的測試需要 `python3` 與 Pillow）與 `npm run build`。
-- 測試不要寫死示意照片的檔案內容、尺寸、說明文字或 `kind`：那些會跟著換照片而變。
+- 測試不要寫死示意照片的檔案內容、尺寸或說明文字：那些會跟著換照片而變。可以檢查的是「每一張都是 `kind: "photo"`、來源／作者／授權有寫、檔案是 250 KB 以內而且沒有 EXIF（APP1）的 JPEG」。
 - 必須停下來問使用者：登入 Cloudflare、部署、購買網域、任何會產生費用的動作。
 
 ## 流程
@@ -29,13 +29,14 @@
 - `address`（地址或地區）、`hours`（營業／服務時間）：選填，各 `EXTRA_MAX` 60 字，收在「想多填一點」裡。
 - 沒填 `prompt` 或任何一欄超過上限：400，退回表單，四個欄位都留著。
 
-完成頁 `/done/<名稱>` 任何人拿到網址都能開，但「網站上還沒有這些」（`missing`）與「放上自己的照片」的表單只給建立的那個瀏覽器看：請求要帶 `__Host-claim-<名稱>` Cookie，而且雜湊後和 `sites.claim_hash` 一樣（`src/sites.js` 的 `ownsSite()`）。沒有 Cookie 或值不對，只顯示網址，也沒有腳本。
+完成頁 `/done/<名稱>` 任何人拿到網址都能開，但「網站上還沒有這些」（`missing`）、「放上自己的照片」的表單與「現在放著的照片」（每一張一顆「拿掉」）只給建立的那個瀏覽器看：請求要帶 `__Host-claim-<名稱>` Cookie，而且雜湊後和 `sites.claim_hash` 一樣（`src/sites.js` 的 `ownsSite()`）。沒有 Cookie 或值不對，只顯示網址，也沒有腳本。
 
 後台的網址只有這些，其餘 404：
 
 - `GET /`、`POST /`：表單與生成。
-- `GET /done/<名稱>`：完成頁。
+- `GET /done/<名稱>`：完成頁。網址上的 `?demo=` 決定標題下面那句說明（見「生成」）。
 - `POST /done/<名稱>/photo`：上傳一張照片（只有建立者），成功後轉回完成頁，照片馬上公開。
+- `POST /done/<名稱>/photo/remove`：拿掉一個位置的照片（只有建立者），成功後轉回完成頁，照片馬上不再公開。
 - `GET /_z/style.css`、`GET /_z/site.css`、`GET /_z/upload.js`（腳本只有後台的網域有，客戶的網域是 404）。
 - `/_z/stock/*.jpg`：`public/` 裡的靜態檔案（`wrangler.jsonc` 的 `assets`），不經過 Worker。`public/` 只放可以公開的檔案。
 
@@ -48,6 +49,7 @@
 - 所以後台自己的表單頁與完成頁送 `Referrer-Policy: same-origin`（`no-referrer` 會讓瀏覽器送出 `Origin: null`，表單會被自己擋掉）。客戶的網站與「找不到」的頁面維持 `no-referrer`。
 - `readForm()` 只收 `application/x-www-form-urlencoded`，而且一定要有 `Content-Length`：整數、不超過 `BODY_MAX`（16 KB）。分段上傳（chunked）或沒寫長度的不收。讀的時候自己再數一次，超過就中斷。不合的一律 400。
 - 唯一的例外是上傳照片（`src/photos.js` 的 `receivePhoto()`）：只有 `POST /done/<名稱>/photo` 收 `multipart/form-data`，上限是 `PHOTO_BODY_MAX`。一樣先過 `sameOrigin()`，一樣要有 `Content-Length`、自己再數一次（`readBytes()`）；而且先確認是建立者才讀內容，內容在上限以內才交給內建的解析器。其他網址不要收 multipart。
+- 拿掉照片（`receiveRemoval()`）是一般的表單，走 `readForm()`，一樣先過 `sameOrigin()`、先確認是建立者才讀內容。
 - 本機注意：`wrangler dev` 前面的代理會改寫標頭裡的網址，`https://` 或帶 `:80` 的 `Origin` 在本機會被當成一樣。這只發生在本機，規則用 `sameOrigin()` 的單元測試確認。
 
 ## 內容格式
@@ -69,21 +71,39 @@
 
 示意照片的規則：
 
-- 授權必須允許商用、不必標示出處、可以放在自己的空間（不可以直接連別人的網址）。來源、作者、授權記在 `src/stock.js` 那一列；查不到來源的不放。
-- 畫面裡不可以有認得出來的人、商標或別家店的招牌。
+- 現在六張都是真的照片（`food-1`–`3`、`service-1`–`3`，Unsplash License），每一列都是 `kind: "photo"`。
+- 授權必須允許商用、不必標示出處、可以放在自己的空間（不可以直接連別人的網址）。來源（照片頁的網址）、作者、授權、下載日期記在 `src/stock.js` 那一列（`source`、`author`、`license`、`downloaded`）；查不到來源的不放。
+- 畫面裡不可以有認得出來的人、商標或別家店的招牌。主體放中間：同一張會被裁成直的與橫的，四邊都可能被切掉。
 - 每一張示意照片在網站上都帶「示意圖」標籤（`site-html.js` 自動加），不可以拿掉，免得訪客以為是這家店的實際商品。
 - 只能放在封面（`hero`）與故事（`story`），而且只能用在 `templates` 列出的版型。**品項、相簿、個人作品版型一律不放示意照片**（會被當成實際商品或本人的作品）。
 - 生成時由 `src/generate.js` 的 `defaultPhotos()` 決定：餐飲與服務業（包含對不到範例時）放 `<版型>-1` 當封面、`<版型>-2` 放故事旁邊。AI 不能選照片。
-- `kind: "placeholder"` 是暫時的色塊，上線前要全部換成 `kind: "photo"` 的真照片。加照片的步驟寫在 `src/stock.js` 開頭。
+- 畫面只放 `kind: "photo"` 的（`site-html.js` 的 `source()`）；其他的 `kind`（例如暫時色塊用的 `placeholder`）當作沒有照片，完成頁也不列。不要再放 `placeholder` 進清單。
+- 加一張（步驟也寫在 `src/stock.js` 開頭）：
+  1. 檔案放 `public/_z/stock/<代號>.jpg`：JPEG，長邊 1600 像素左右，250 KB 以內（盡量 200 KB 以下），重新存檔拿掉 EXIF 等附加資料。
+  2. 在 `STOCK` 加一列：`templates`（只能是 `food`、`service`）、`alt`、`width`／`height`（檔案實際的像素）、`kind: "photo"`、`source`、`author`、`license`、`downloaded`。
+  3. 換照片時用新的代號，不要覆蓋舊檔（瀏覽器會把檔案留一個星期，`public/_headers`）。生成時只會自動放 `-1` 與 `-2`；其他代號只是備用。
+- 建立者可以在完成頁把示意照片拿掉；拿掉後不會再自己放回來（只在生成的那一刻放一次）。
 
-上傳的規則（`src/photos.js`、`src/images.js`，上限都在 `src/limits.js`）：
+上傳與拿掉的規則（`src/photos.js`、`src/images.js`，上限在 `src/limits.js` 與 `src/images.js`）：
 
 - 只有建立者能上傳（`ownsSite()`），一次一張，位置是 `hero`、`story`、`gallery`（接在最後）或 `item-<第幾個品項，從 0 開始>`。
-- 只收 JPEG、PNG、WebP。只看檔案本身的位元組與結構（`inspect()`），不看檔名與瀏覽器說的類型；被截斷的、圖片後面接著別的資料的、動畫、邊長不在 `SIDE_MIN`–`SIDE_MAX`（200–8000 像素）的都不收。
-- 存檔前把附加資料全部拿掉：GPS、手機型號、縮圖、XMP、IPTC、註解。只留解碼需要的段落與 JPEG 的方向。不解碼像素（免費方案的 CPU 時間很少），所以伺服器不縮圖。
-- 大小與數量：一張 `PHOTO_MAX`（1.5 MB，處理後）、整個請求 `PHOTO_BODY_MAX`、一個網站 `PHOTOS_PER_SITE`（12 張，被換掉的也算，因為還沒做刪除）、相簿 `GALLERY_MAX`（6 張）、全部網站合計 `PHOTOS_TOTAL_MAX`。數量在寫入的同一句 SQL 裡檢查，同時送很多張也不會超過。
-- 每上傳一張就發布成新的一版（照片、新版本、`live_version` 在同一個 `batch` 裡），舊的版本都留著。
-- 送出照片（`servePhoto()`）一定同時比對網站名稱與代號，別的網站的代號拿不到，後台的網域也沒有。標頭固定：我們自己判斷的 `Content-Type`、`X-Content-Type-Options: nosniff`、`Content-Security-Policy: default-src 'none'`、`Cross-Origin-Resource-Policy: same-origin`、`Content-Disposition: inline`、`Cache-Control: public, max-age=31536000, s-maxage=86400, immutable`。代號不重複使用。
+- 只收 JPEG、PNG、WebP。只看檔案本身的位元組與結構（`inspect()`），不看檔名與瀏覽器說的類型；被截斷的、圖片後面接著別的資料的、動畫都不收。
+- 尺寸：寬和高都要在 `SIDE_MIN`–`SIDE_MAX`（200–6000 像素），而且寬乘高不超過 `PIXELS_MAX`（2400 萬像素）。我們不解碼，這是替訪客的瀏覽器擋「檔案很小、解開很大」的圖。
+- 存檔前拿掉拍攝地點（GPS）、裝置型號、縮圖、XMP、IPTC、註解、文字區塊，只留解碼需要的段落與 JPEG 的方向。不解碼像素（免費方案的 CPU 時間很少），所以伺服器不縮圖。
+- 留下來、但會檢查的：
+  - 色彩描述檔（ICC）會影響顏色，所以留著；它本身能夾帶文字（描述、版權、製作軟體），所以對客戶只說「移除拍攝地點、裝置等隱藏資訊」，**不要寫成「所有附加資料」**。
+  - ICC 只留看起來是真的（開頭寫的長度對得上、有 `acsp` 記號）而且不超過 `ICC_MAX`（128 KB）的；JPEG 分成好幾段時，段數與編號都要對。不合的整份丟掉，照片照收。
+  - PNG 的 `iCCP`：名稱改成固定的 `icc`，壓縮的內容不解開，只看格式與大小；不合的整個區塊丟掉。
+  - PNG 的 `PLTE`：全彩（色彩類型 2、6）用不到調色盤，丟掉；調色盤圖片照留。
+  - WebP 的 `ALPH`：標頭沒有宣告透明就丟掉；`ICCP` 不像真的描述檔就丟掉，標頭的記號跟著改。
+- 大小與數量：一張 `PHOTO_MAX`（1.5 MB，處理後）、整個請求 `PHOTO_BODY_MAX`、一個網站 `PHOTOS_PER_SITE`（12 張）而且合計 `PHOTOS_SITE_BYTES`（6 MB）、相簿 `GALLERY_MAX`（6 張）、全部網站合計 `PHOTOS_TOTAL_MAX`。張數與大小只算公開那一版用到的，而且在寫入的同一句 SQL 裡檢查，同時送很多張也不會超過。
+- 每上傳或拿掉一張就發布成新的一版（照片、新版本、`live_version`、清理在同一個 `batch` 裡），舊的版本都留著。
+- 資料庫裡只留「公開那一版用得到」的照片：被換掉、拿掉的那一筆在同一個 `batch` 裡刪除（`sweep()`），不佔張數與空間。代價是舊的版本可能指著已經刪掉的照片；之後做「回到上一版」時，重新發布前要把找不到的代號清成空字串。
+- 拿掉（`POST /done/<名稱>/photo/remove`）：欄位 `slot` 是 `hero`、`story`、`gallery-<第幾張>`、`item-<第幾個品項>`（都從 0 開始），選填的 `was` 是送出時那個位置的照片代號；有給就要對得上，免得在舊的分頁按下去、拿掉的是後來才放的另一張。上傳的與示意照片都可以拿掉。那個位置沒有照片或對不上：400，網站不變。
+- 完成頁（只有建立者）列出網站上看得到的每一張照片，各有一顆「拿掉」；那是一般的表單，不需要腳本。
+- 送出照片（`servePhoto()`）只送公開那一版的內容裡有的代號：被換掉、拿掉的一律 404（資料庫裡也已經刪了，這是第二道檢查）。一定同時比對網站名稱，別的網站的代號拿不到，後台的網域也沒有。
+- 標頭固定：我們自己判斷的 `Content-Type`、`X-Content-Type-Options: nosniff`、`Content-Security-Policy: default-src 'none'`、`Cross-Origin-Resource-Policy: same-origin`、`Content-Disposition: inline`、`Cache-Control: public, max-age=86400`（`PHOTO_CACHE`）。代號不重複使用。
+- 快取：瀏覽器最多留一天，沒有 `immutable`，所以拿掉的照片最多一天後從訪客的瀏覽器消失。不放進 Cloudflare 的節點快取（不用 `caches.default`）。之後要加節點快取，時間不可以超過 `max-age`，而且拿掉照片時要清掉。
 - 試用階段照片直接存在 D1 的 `photos` 資料表（`migrations/0002_photos.sql`，一筆最大 2,000,000 位元組）。要不要改放 R2 是上線前的決定；改的時候上面的檢查與標頭都要留著。
 
 ## 唯一的腳本
@@ -98,7 +118,8 @@
 - `<head>` 有分享用的 `og:type`、`og:site_name`、`og:title`、`og:description` 與 `theme-color`（品牌色，來自 `src/site-css.js` 的 `THEME`）。還沒有 `og:image`。
 - 小圖示 `GET /_z/icon.svg` 只有客戶的網域有：品牌色的底加上名稱的第一個字（經過 `escape()`）。網址固定，不帶任何客戶的字。
 - CSP 多一條 `img-src 'self'`（小圖示與照片），只有客戶的網站有；不要放寬成別的來源。頁面上的 `src` 只會是 `/_z/stock/<代號>.jpg`、`/_z/photo/<32 個十六進位字元>`。
-- `<img>` 的屬性都是我們自己寫的，只有 `alt` 是文字（經過 `escape()`）。外框的長寬比由 CSS 決定，載入前後版面不會跳。
+- `<img>` 的屬性都是我們自己寫的，只有 `alt` 是文字（經過 `escape()`）：封面「<名稱>的照片」、故事「<名稱>的故事照片」、相簿「<名稱>的相簿照片 N」（個人作品是「<名稱>的作品 N」）、品項用品項名稱；「的」前面不加空白。示意照片用 `STOCK` 裡的 `alt`。外框的長寬比由 CSS 決定，載入前後版面不會跳。
+- 選單裡最主要的那個連結是 `class="key"`；同一區有的品項有照片、有的沒有時，沒有的加 `no-photo`。個人作品的相簿用 `object-fit: contain`，作品不會被裁掉。
 - 資訊（`info`）只出現在聯絡區塊，頁尾不重複。`info` 沒有資料時整個聯絡區塊不出現。
 
 ## 聯絡方式的連結
@@ -122,7 +143,11 @@
 - `src/generate.js` 的 `generate()` 有兩條路，結果都再經過 `normalize()`：
   - 沒有 `AI` 綁定（**現在的狀態**，`wrangler.jsonc` 裡沒有）：模擬。依關鍵字挑一份事先寫好的範例（`source: "sample"`），對不到就只用客戶自己寫的字（`source: "fallback"`，名稱與引言依「字」裁切）。
   - 有 `AI` 綁定（`env.AI`）：呼叫 Workers AI（`src/ai.js` 的 `generateWithAI()`，`source: "ai"`）。失敗或當天額度用完時只用客戶自己寫的字（`fallback`），不會改用範例；`reason` 是 `quota`／`busy`／`invalid`／`error`。
-- 不是 AI 寫的都標記 `simulated`，完成頁在標題正下方老實說明（「試用版：AI 還沒接上……」）。
+- 不是 AI 寫的都標記 `simulated`，完成頁在標題正下方老實說明是哪一種（`src/pages.js` 的 `NOTES`、`noteFor()`），代號跟著留在網址上：
+  - `?demo=1`：用的是事先寫好的範例（`source: "sample"`）。
+  - `?demo=own`：只用了客戶自己寫的字（`fallback`：沒有接 AI 又對不到範例，或 AI 沒有寫出能用的內容）。
+  - `?demo=busy`：AI 當天額度用完或暫時沒有容量（`reason` 是 `quota`／`busy`），先只用客戶自己寫的字。
+  - 其他寫法什麼都不顯示；網址上的字不會被放進頁面（`readNote()` 只認這三個）。新增一種時三個地方一起改：`NOTES`、`NOTE_CODES`、`noteFor()`。
 - 範例文案對應的是「範例介紹」（假想客戶會寫的那段話），是模擬 AI 會怎麼寫，不是照客戶實際寫的話。關鍵字對到就整份拿去用，所以範例裡的事實不一定是這位客戶說的。這只能留在試用階段。
 - AI 一樣要遵守 `RULES`（系統提示直接帶入），範例自己也遵守。
 - `RULES` 的重點（原文在 `src/generate.js`，改規則時改那裡）：
@@ -136,6 +161,7 @@
 - 客戶提過的事實放進 `info`；沒提到的放進 `missing`，只顯示在完成頁給建立的人看，不會出現在公開網站上。
 - 地址、營業時間、聯絡方式只能來自客戶自己填的欄位：原樣放進 `info`，不經過 AI，也絕不由 AI 產生。有填的從 `missing` 拿掉；沒填聯絡方式就在 `missing` 提醒一次。
 - 地址與時間在網站上的標籤跟著版型走（`src/generate.js` 的 `PLACE_LABELS`）：餐飲「地址／營業時間」、服務業「服務地區／服務時間」、個人作品「所在地／方便聯絡的時間」；對不到範例時用服務業的。聯絡方式的標籤是「聯絡方式」。
+- `info` 最多 `INFO_MAX`（6）列。客戶自己填的三列一定留著：範例或 AI 寫的先切到剩下的列數，再接上客戶的，不會被擠掉。
 - 客戶填了地址，範例裡講地區的那一列（標籤有 所在地、服務範圍、地區、地址）就拿掉；填了時間，標籤有「時間」的那一列就拿掉，免得兩邊對不上。
 
 ## AI（還沒打開）
@@ -145,9 +171,11 @@
 - 模型：主要 `@cf/zai-org/glm-4.7-flash`，備用 `@cf/google/gemma-4-26b-a4b-it`（`MODELS`；可以用環境變數 `AI_MODEL`、`AI_FALLBACK_MODEL` 換）。一次生成最多呼叫兩次，額度用完就不重試。
 - 模型的輸出一律當成不可信的資料：先限制大小（`RAW_MAX`）、解析、`normalize()`，再經過 `applyGuards()`。原則是寧可多刪，檢查不過的欄位只會被清空或拿掉。
 - 檢查用的小工具在 `src/grounding.js`（純函式，不呼叫 AI）：
-  - 數字、中文數字寫的事實、評價、得獎、保證這類查證不了的說法，客戶自己寫過才可以出現（`violations()`）。
+  - 數字、中文數字寫的事實、評價、得獎、保證這類查證不了的說法，客戶自己寫過才可以出現（`violations()`）。沒有單位的價錢（「價三百」「NT 三百」）也算。
+  - 看起來像網域的字（`名稱.結尾`，點寫成「。」「[.]」「dot」也算）與三個字母以上的外文詞（含西里爾、希臘字母），客戶自己寫過才可以出現；例外只有 `COMMON_WORDS`（`line`、`email`、`wifi`），清單要短。
   - 品項名稱至少要有連續兩個字是客戶寫過的（`sharesWords()`）；資訊列的值要是客戶的原文（`literal()`）。
   - 看起來像聯絡方式、地址、時間的字一律不准出現在 AI 寫的文案裡（`contactLike()`、`addressLike()`、`hoursLike()`），就算客戶的介紹裡有寫；這三種只能來自客戶填的欄位。
+  - `contactLike()` 也認沒有冒號的帳號（「加賴 abc123」「IG alley.coffee」；LINE Pay、IG Story 這類功能名稱不算）與用中文數字寫的電話（連續七個以上，可以和阿拉伯數字混著寫）。
   - 名稱對不到客戶寫的字時，改用他的第一句話。
 - 客戶的話用 `<<<`、`>>>` 包起來交給模型，話裡自己的這兩個記號先換掉；聯絡方式、地址、時間不交給模型，照片也不由模型決定。
 - 評測：`node scripts/eval-ai.mjs --dry` 現在就能跑（假的模型，不連網路；假的模型故意寫得很糟，報告裡有幾列不及格是正常的）。跑真的模型要 `CLOUDFLARE_ACCOUNT_ID` 與 `CLOUDFLARE_API_TOKEN` 兩個環境變數，步驟寫在那個檔案開頭；token 不要寫進任何檔案。
@@ -155,9 +183,10 @@
   1. `npx wrangler login`，建一個只有 Workers AI 權限的 token，跑 `node scripts/eval-ai.mjs`，看報告。
   2. 把「待實測」的地方（關閉思考的參數、錯誤的樣子、JSON mode）對過一遍。
   3. 在 `wrangler.jsonc` 加上 `"ai": { "binding": "AI" }`。
-  4. 改完成頁的說明：現在的「試用版」那句話是為範例寫的，AI 失敗改用客戶的字時（`source: "fallback"`）並不準確。
+  4. 確認完成頁的三句說明（`?demo=1`／`own`／`busy`）在真的 AI 失敗時說的是對的。
   5. 先做每日額度與防濫用（見「上線前還沒做的事」），再對外開放。
 - `proposeEdit()`（用一句話修改網站）已經寫好並有測試，但**沒有接到任何網址**。要接的時候另外設計登入與確認的流程。
+- `proposeEdit()` 改資訊列時，放上去的不是模型抄的字，而是從客戶那句話裡找回來的原文（`quoteFrom()`）：少抄一碼的電話補回整串；聯絡方式前後要是完整的一段（`a@b.co?bcc=x` 這種黏著別的東西的不改）；找不到就不改。
 
 ## 暫停中的功能
 
@@ -167,9 +196,9 @@
 ## 上線前還沒做的事
 
 - 打開 AI（步驟見「AI（還沒打開）」），並做 AI 的每日額度與防濫用：免費額度每天 10,000 neurons，用完之後所有人都只會拿到「只用客戶自己寫的字」的網站。
-- 示意照片全部換成 `kind: "photo"` 的真照片（現在是暫時的色塊），每一張都記下來源與授權。
-- 清理沒有被任何留著的版本用到的上傳照片（現在被換掉的照片還留著，也還算在每個網站的張數裡）。
 - 照片改放 R2（現在放在 D1，免費資料庫總共 500 MB）。
+- 每次上傳或拿掉都會多一筆版本紀錄，要設上限。
+- 在真的 Cloudflare 上量測上傳的 CPU 時間（免費方案 10ms）。
 - 繁體中文與用語檢查：AI 寫出來的字（簡體字、對岸用語）與介面上的字都要看過。
 - 防濫用：每個來源與全站的數量上限、驗證碼、不能放網址或冒用品牌的內容規則。
 - 檢舉與下架，以及 Cloudflare 要求的「收到檢舉 24 小時內回覆」的聯絡信箱。
