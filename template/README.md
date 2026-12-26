@@ -60,6 +60,8 @@ Vercel Hobby 方案僅限個人非商業用途，收費產品請使用 Pro。
 
 在 `lib/db/models/` 用 `defineModel()` 建立 model，再透過 `guard(Model, session)` 讀寫。可參考 `project.js` 與 `app/dashboard/`，不需要時可以刪除 `project.js`、`components/project-forms.js` 與 `app/dashboard/` 的內容。登入後會前往 `/dashboard`，請保留這一頁，或同步修改 `components/auth-form.js` 的兩處網址。
 
+網站沒有人需要登入時，把 `proxy.js` 的 `MEMBERS` 改成 `false`：登入、註冊、`/dashboard`、`/setup` 都會變成「找不到頁面」，之後需要時再改回 `true`。
+
 公開頁面使用 `publicReader()` 讀取前，先執行 `await connection()`（從 `next/server` 匯入），內容才會即時更新。
 
 訪客不登入就要送出資料（預約、留言、聯絡表單）時，用 `publicWriter()`：只能新增，並有每小時與總筆數上限。這些資料只有信箱列在 `OWNER_EMAILS` 的站長能用 `ownerInbox()` 讀取。做法見 `AGENTS.md` 的「訪客送出資料」。網站前面另外放了代理服務（例如 Cloudflare）時，所有訪客可能被當成同一個來源，共用每小時的名額。

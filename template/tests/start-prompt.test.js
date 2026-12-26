@@ -8,7 +8,7 @@ describe("起始畫面給 AI 的指示", () => {
     assert.match(text, /我想做的：社團 報名\n/);
     assert.match(text, /網站網址：https:\/\/a\.vercel\.app\n/);
     assert.match(text, /Repo 名稱是「my-site」/);
-    assert.match(text, /https:\/\/a\.vercel\.app\/setup/);
+    assert.match(text, /把登入頁收起來/);
   });
 
   it("會員已開放時不提 /setup", () => {
