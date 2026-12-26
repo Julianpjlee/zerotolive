@@ -32,7 +32,8 @@ function ResultLink() {
 }
 
 // 勾選狀態只存在記憶體，重新整理就會回到預設。
-export function Builder() {
+// active：收起來時不顯示「查看結果」。
+export function Builder({ active = true }) {
   const [selection, setSelection] = useState(() => presetSelection(PRESETS[0]));
   const [notice, setNotice] = useState({ id: null, text: "" });
 
@@ -46,7 +47,7 @@ export function Builder() {
     <div className="grid gap-10 lg:grid-cols-[minmax(0,5fr)_minmax(0,6fr)] lg:gap-14">
       <StackPicker selection={selection} notice={notice} onChange={change} />
       <OutputPanel selection={selection} />
-      <ResultLink />
+      {active && <ResultLink />}
     </div>
   );
 }

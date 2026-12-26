@@ -6,8 +6,7 @@ import { Button } from "@/components/ui/button";
 export function ThemeToggle() {
   function toggle() {
     const root = document.documentElement;
-    const systemTheme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-    root.dataset.theme = (root.dataset.theme ?? systemTheme) === "dark" ? "light" : "dark";
+    root.dataset.theme = root.dataset.theme === "dark" ? "light" : "dark";
   }
 
   return (
