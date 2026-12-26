@@ -5,24 +5,27 @@ export function escape(value) {
   return String(value).replace(/[&<>"']/g, (character) => ENTITIES[character]);
 }
 
+// 字體用 Google Fonts 的思源宋體（中文字體太大，無法自己放）；除此之外不載入任何外部資源，也不允許腳本。
+const FONTS = "https://fonts.googleapis.com/css2?family=Noto+Serif+TC:wght@700;900&display=swap";
 const HEADERS = {
   "content-type": "text/html; charset=utf-8",
   "content-security-policy":
-    "default-src 'none'; style-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+    "default-src 'none'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
   "x-content-type-options": "nosniff",
   "referrer-policy": "no-referrer",
   "cache-control": "no-store",
 };
 
-// title 與 body 由呼叫端負責 escape。
-export function page({ title, body, status = 200 }) {
+// title 與 body 由呼叫端負責 escape。site 為 true 時是客戶的網站，會多載入字體與網站樣式。
+export function page({ title, description = "", body, status = 200, site = false }) {
   const html = `<!doctype html>
 <html lang="zh-Hant">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${title}</title>
-<link rel="stylesheet" href="/_z/style.css">
+${description ? `<meta name="description" content="${description}">` : ""}
+${site ? `<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>\n<link rel="stylesheet" href="${FONTS}">\n<link rel="stylesheet" href="/_z/site.css">` : `<link rel="stylesheet" href="/_z/style.css">`}
 </head>
 <body>
 ${body}
@@ -47,13 +50,6 @@ button,.button{display:inline-block;margin-top:1.75rem;width:100%;font:inherit;f
 button:hover,.button:hover{background:#065f46}
 .error{margin-top:1.5rem;padding:.75rem 1rem;border-radius:.75rem;background:#fef2f2;color:#b91c1c}
 .address{display:block;margin:1.5rem 0 0;padding:1rem;border:1px solid #d4d4d8;border-radius:.75rem;font-size:1.125rem;font-weight:600;word-break:break-all;color:#047857}
-.site header{background:#ecfdf5;border-bottom:1px solid #d1fae5}
-.site header div{max-width:40rem;margin:0 auto;padding:5rem 1.25rem 4rem}
-.site header h1{font-size:2.75rem;margin:0}
-.site main{padding-top:3rem}
-.site .about{white-space:pre-wrap;font-size:1.125rem}
-footer{max-width:40rem;margin:0 auto;padding:2rem 1.25rem;border-top:1px solid #e4e4e7}
-footer a{color:inherit}
 `;
 
 export const STYLE_EXTRA = `
@@ -73,4 +69,12 @@ button.chip.primary{background:#047857;color:#fff}
 .bar{position:sticky;top:0;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:.75rem;padding:.75rem 1.25rem;background:#fffbeb;border-bottom:1px solid #fde68a}
 .bar p{margin:0}
 .actions{display:flex;gap:.5rem}
+`;
+
+export const STYLE_TODO = `
+.hint{margin-top:.5rem}
+.todo{margin-top:2.5rem;padding:1.5rem;border:1px solid #e4e4e7;border-radius:.75rem}
+.todo h2{font-size:1.125rem;margin:0 0 .25rem}
+.todo ul{margin:.75rem 0 0;padding-left:1.25rem}
+.todo li{margin:.25rem 0}
 `;
