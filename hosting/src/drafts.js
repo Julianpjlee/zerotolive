@@ -1,5 +1,6 @@
 import { normalize } from "./content.js";
-import { hash, newSecret } from "./http.js";
+import { hash, hmac, newSecret } from "./http.js";
+import { PREVIEW_HOURS } from "./limits.js";
 import { uploadIds } from "./photos.js";
 import { NO_DRAFT, prune, publish, sweep } from "./versions.js";
 
@@ -21,13 +22,14 @@ const parse = (json) => {
 };
 
 // 這個網站現在的三份內容。沒有這個網站或公開的內容壞了，回傳 null。
-// { live: { version, content, at }, prev: { version, content, at } | null, draft: { content, base, salt, tokenHash, at, stale } | null }
+// { live: { version, content, at }, prev: { version, content, at } | null, draft: { content, base, salt, tokenHash, at, previewAt, expired, stale } | null }
+// draft.expired：預覽的鑰匙發出來超過 PREVIEW_HOURS 了（預覽不再送，建立者要從後台再開一次）。
 // prev.content、draft.content 讀出來一樣先經過 normalize()；壞掉的當作沒有。
 export async function readState(env, slug) {
   const row = await env.DB.prepare(
     `SELECT s.live_version, s.prev_version, v.content, v.created_at,
             p.content AS prev_content, p.created_at AS prev_at,
-            d.content AS draft_content, d.base_version, d.salt, d.token_hash, d.updated_at
+            d.content AS draft_content, d.base_version, d.salt, d.token_hash, d.updated_at, d.preview_at
      FROM sites s
      JOIN site_versions v ON v.slug = s.slug AND v.version = s.live_version
      LEFT JOIN site_versions p ON p.slug = s.slug AND p.version = s.prev_version AND s.prev_version != s.live_version
@@ -45,7 +47,7 @@ export async function readState(env, slug) {
     live: { version: row.live_version, content, at: row.created_at },
     prev: prevContent ? { version: row.prev_version, content: prevContent, at: row.prev_at } : null,
     draft: draftContent
-      ? { content: draftContent, base: row.base_version, salt: row.salt, tokenHash: row.token_hash, at: row.updated_at, stale: row.base_version !== row.live_version }
+      ? { content: draftContent, base: row.base_version, salt: row.salt, tokenHash: row.token_hash, at: row.updated_at, previewAt: row.preview_at, expired: Date.now() - row.preview_at > PREVIEW_HOURS * 3600 * 1000, stale: row.base_version !== row.live_version }
       : null,
   };
 }
@@ -53,18 +55,33 @@ export async function readState(env, slug) {
 // 表單是照著哪一份內容畫出來的。存檔時要和現在的一樣，否則表單上「第幾項」指的已經不是同一項。
 export const basisOf = (state) => `${state.live.version}.${state.draft ? state.draft.at : 0}`;
 
-// 預覽網址上的鑰匙：SHA-256(認領密鑰 + salt)，256 位元。
+// 預覽網址上的鑰匙：HMAC-SHA256(認領密鑰, "preview:<名稱>:<salt>")，256 位元。
 // - 認領密鑰只在建立者的 Cookie 裡（資料庫只有它的雜湊），所以只有建立者算得出來；資料庫外流也算不出來。
 // - 資料庫只存鑰匙的雜湊（token_hash）。每次存檔換一個 salt，舊的預覽網址跟著失效；發布或放棄時整筆刪除。
-// - 後台每次都能重新算出同一把鑰匙，所以「看預覽」可以是一般的連結，不必為了它改資料。
-export const previewToken = (slug, secret, salt) => hash(`preview:${slug}:${secret}:${salt}`);
+// - 後台每次都能重新算出同一把鑰匙，所以「看預覽」可以是一般的連結，平常不必為了它改資料。
+// - 鑰匙發出來超過 PREVIEW_HOURS 就過期（readState() 的 draft.expired）：預覽不再送，renewPreview() 換一把新的。
+export const previewToken = (slug, secret, salt) => hmac(secret, `preview:${slug}:${salt}`);
+
+// 預覽過期之後，建立者再開一次預覽：換一個 salt、發一把新的鑰匙，舊的網址不會復活。草稿的內容與 updated_at 都不動。
+// draft：readState() 讀到的那一份；只有資料庫裡還是那一份（同一個 salt）才換。回傳新的鑰匙，沒換成就回傳 null。
+export async function renewPreview(env, slug, secret, draft) {
+  const salt = newSecret();
+  const token = await previewToken(slug, secret, salt);
+  const { meta } = await env.DB.prepare("UPDATE drafts SET salt = ?3, token_hash = ?4, preview_at = ?5 WHERE slug = ?1 AND salt = ?2")
+    .bind(slug, draft.salt, salt, await hash(token), Date.now())
+    .run();
+  return meta.changes === 1 ? token : null;
+}
 
 const object = (value) => (value && typeof value === "object" && !Array.isArray(value) ? value : {});
 
 // 把修改疊在原本的內容上：物件一層一層合併，陣列與文字整個換掉。
-function merge(base, change) {
+// __proto__、constructor、prototype 這三個名稱一律跳過（normalize() 本來就不認，這裡只是不讓它們進到合併的結果裡）。
+const UNSAFE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+export function merge(base, change) {
   const result = { ...base };
   for (const [key, value] of Object.entries(object(change))) {
+    if (UNSAFE_KEYS.has(key)) continue;
     result[key] = value && typeof value === "object" && !Array.isArray(value) && base[key] && typeof base[key] === "object" && !Array.isArray(base[key]) ? merge(base[key], value) : value;
   }
   return result;
@@ -122,10 +139,10 @@ export async function saveDraft(env, slug, change, { secret, patch = false, basi
   const tokenHash = await hash(await previewToken(slug, secret, salt));
   const now = Math.max(Date.now(), was + 1);
   const { meta } = await env.DB.prepare(
-    `INSERT INTO drafts (slug, content, base_version, salt, token_hash, updated_at)
-     SELECT ?1, ?3, ?4, ?5, ?6, ?7
+    `INSERT INTO drafts (slug, content, base_version, salt, token_hash, updated_at, preview_at)
+     SELECT ?1, ?3, ?4, ?5, ?6, ?7, ?7
      WHERE (SELECT live_version FROM sites WHERE slug = ?1) = ?4 AND ${unchanged}
-     ON CONFLICT (slug) DO UPDATE SET content = excluded.content, base_version = excluded.base_version, salt = excluded.salt, token_hash = excluded.token_hash, updated_at = excluded.updated_at`,
+     ON CONFLICT (slug) DO UPDATE SET content = excluded.content, base_version = excluded.base_version, salt = excluded.salt, token_hash = excluded.token_hash, updated_at = excluded.updated_at, preview_at = excluded.preview_at`,
   )
     .bind(slug, was, json, state.live.version, salt, tokenHash, now)
     .run();
@@ -158,10 +175,14 @@ export async function publishDraft(env, slug, { at } = {}) {
   return meta.changes === 1 ? {} : { error: "busy" };
 }
 
-// 放棄草稿。沒有草稿也算成功。
-export async function discardDraft(env, slug) {
-  await env.DB.batch([env.DB.prepare("DELETE FROM drafts WHERE slug = ?").bind(slug), sweep(env, slug)]);
-  return {};
+// 放棄草稿。at：按下「放棄」的那一頁看到的草稿時間（drafts.updated_at），要對得上才刪：
+// 免得在舊的分頁按下去，丟掉的是後來在別的地方又存過的那一份。
+// 回傳 {}（刪掉了）或 { error }：none（沒有草稿）、moved（草稿已經不是那一份）。
+export async function discardDraft(env, slug, { at }) {
+  const [{ meta }] = await env.DB.batch([env.DB.prepare("DELETE FROM drafts WHERE slug = ?1 AND updated_at = ?2").bind(slug, at), sweep(env, slug)]);
+  if (meta.changes === 1) return {};
+  const left = await env.DB.prepare("SELECT 1 AS found FROM drafts WHERE slug = ?").bind(slug).first();
+  return { error: left ? "moved" : "none" };
 }
 
 // 回到上一版：把公開的那一版和上一版對調，所以再按一次就換回來。兩版用到的照片都留著，不會出現破圖。

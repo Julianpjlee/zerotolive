@@ -4,7 +4,7 @@ import { STYLE_EDIT } from "./edit-pages.js";
 import { EDIT_PATH, handleEdit, showPreview } from "./edit-routes.js";
 import { generate } from "./generate.js";
 import { STYLE, STYLE_EXTRA, STYLE_TODO } from "./html.js";
-import { readCookie, readForm, redirect, sameOrigin } from "./http.js";
+import { readCookie, readFlash, readForm, redirect, sameOrigin, spendFlash } from "./http.js";
 import { CONTACT_MAX, EXTRA_MAX, PROMPT_MAX } from "./limits.js";
 import * as pages from "./pages.js";
 import { PHOTO_ERRORS, PHOTO_ID, photoUsage, receivePhoto, receiveRemoval, servePhoto, UPLOAD_JS } from "./photos.js";
@@ -81,7 +81,8 @@ export default {
       const preview = PREVIEW_PATH.exec(pathname);
       if (!SLUG.test(slug) || (pathname !== "/" && pathname !== "/_z/icon.svg" && !PHOTO_ID.test(photo) && !preview)) return pages.notFound();
       if (method !== "GET") return new Response(null, { status: 405 });
-      if (preview) return (await showPreview(env, slug, preview[1], preview[2], home)) ?? pages.notFound();
+      // 預覽打不開（鑰匙不對、過期、已經發布或放棄）：同一頁說明，不說是哪一種。照片的網址是一般的 404。
+      if (preview) return (await showPreview(env, slug, preview[1], preview[2], home)) ?? (preview[2] ? pages.notFound() : pages.previewGone(home, slug));
       if (photo) return (await servePhoto(env, slug, photo)) ?? pages.notFound();
       const content = await liveSite(env, slug);
       if (!content) return pages.notFound();
@@ -100,7 +101,7 @@ export default {
       const slug = (done ?? edit)[1];
       // 「還沒提供的資料」、修改與照片的表單只給建立這個網站的瀏覽器；別人拿到完成頁的網址只看得到網站網址。
       const owner = await ownsSite(env, slug, readCookie(request, `__Host-claim-${slug}`));
-      // 標題下面那句說明是哪一種，跟著留在網址上。只認固定的幾個代號（pages.readNote、pages.readDid），網址上的字不會被放進頁面。
+      // 標題下面那句說明是哪一種，跟著留在網址上。只認固定的幾個代號（pages.readNote），網址上的字不會被放進頁面。
       const note = pages.readNote(url.searchParams.get("demo"));
       const view = { url: `${url.protocol}//${slug}.${base}/`, note, owner, slug };
       // 完成頁。建立者多看到：修改（草稿、上一版）與照片；每次都重新讀，畫出來的一定是最新的。
@@ -109,12 +110,13 @@ export default {
         if (!state) return pages.notFound();
         const { live, prev, draft } = state;
         const versions = owner
-          ? { live: live.version, prev: prev && { version: prev.version, at: prev.at }, draft: draft && { at: draft.at }, items: WORDS[live.content.template].items }
+          ? { live: live.version, liveAt: live.at, prev: prev && { version: prev.version, at: prev.at }, draft: draft && { at: draft.at }, items: WORDS[live.content.template].items }
           : null;
         return pages.donePage({ ...view, content: live.content, versions, usage: owner ? await photoUsage(env, slug) : undefined, ...extra });
       };
       if (edit) return handleEdit(request, env, { slug, action: edit[2], method, url, base, showDone: show });
-      if (method === "GET") return show({ did: pages.readDid(url.searchParams.get("did")) });
+      // 剛做完的事（「發布了」……）從只顯示一次的 Cookie 讀，讀到就清掉；只給建立者看。
+      if (method === "GET") return spendFlash(request, slug, await show({ did: owner ? readFlash(request, slug, Object.keys(pages.DID)) : "" }));
       if (!(await liveSite(env, slug))) return pages.notFound();
 
       // 上傳或拿掉照片：不是建立者就不讀內容，直接拒絕。

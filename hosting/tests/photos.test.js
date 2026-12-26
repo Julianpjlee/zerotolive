@@ -1393,7 +1393,8 @@ describe("上傳照片（本機 Workers 與 D1）", () => {
       tidy(added);
       const used = added.photos.reduce((sum, photo) => sum + photo.size, 0);
       assert.ok(used <= PHOTOS_SITE_BYTES);
-      assert.ok((await ownerPage(site)).includes(`還可以再放 7 張（最多留 12 張、合計 6 MB，現在留著 5 張、${Math.round(used / 100_000) / 10} MB）`));
+      const usage = await ownerPage(site);
+      assert.ok(usage.includes("還可以再放 7 張。") && usage.includes(`最多留 12 張、合計 6 MB，現在留著 5 張、${Math.round(used / 100_000) / 10} MB。`));
       // 拿掉一張大的，就能再放一張大的。
       rejected(await upload(site, "gallery", "near.jpg"), "heavy");
       assert.equal((await remove(site, "story")).status, 303);

@@ -7,6 +7,7 @@ import { ICONS } from "./icons.js";
 // 換順序時一起移動（parseFields() 從原本的內容拿，不看表單）；saveDraft() 會再檢查一次。
 // 表單欄位的名稱：name、tagline、palette、hero.*、features.*、features.<格>.*、items.*、items.<格>.*、
 // story.*、contact.*、info.<格>.*、missing.<格>.drop、basis。
+// 資訊列的「項目」是下拉選單（info.<格>.label：INFO_LABELS 其中一個，或 "custom"），選「自己寫」時才看 info.<格>.custom。
 
 const L = LIMITS;
 
@@ -38,6 +39,11 @@ export const ICON_NAMES = {
   star: "星星",
 };
 
+// 資訊列的項目可以直接選的幾種。前四種加上「聯絡方式」，內容寫對了網站上會變成可以點的連結（src/site-html.js 的 CONTACT_LABELS）。
+export const INFO_LABELS = ["電話", "LINE", "IG", "Email", "地址", "營業時間", "公休日", "服務地區", "服務時間", "聯絡方式"];
+// 下拉選單裡「自己寫」的值。不會和上面的項目撞在一起：原本的項目不在清單裡的，一律用它帶著原本的字。
+export const CUSTOM = "custom";
+
 const range = (count) => Array.from({ length: count }, (_, index) => index);
 
 // 區塊開頭的三個欄位（小字、標題、說明）。
@@ -59,13 +65,16 @@ const scalars = (words) => [
   ["contact.text", L.contact.text, (c) => c.contact.text, `「${words.contact}」的說明`],
 ];
 
-// 內容 → 表單欄位（全部是字串）。空的格子也有欄位，順序預設是它自己的位置。
+// 「排在第幾個」預設的值：已經有內容的格子是它自己的位置；空的格子（新加的）排在最後面。
+const place = (slot, count) => String(Math.min(slot, count) + 1);
+
+// 內容 → 表單欄位（全部是字串）。空的格子也有欄位，順序預設見 place()。
 export function toFields(content) {
   const fields = { palette: content.palette };
   for (const [name, , get] of scalars(WORDS[content.template])) fields[name] = get(content);
   for (const i of range(L.features.rows)) {
     const row = content.features.list[i];
-    Object.assign(fields, { [`features.${i}.title`]: row?.title ?? "", [`features.${i}.text`]: row?.text ?? "", [`features.${i}.order`]: String(i + 1) });
+    Object.assign(fields, { [`features.${i}.title`]: row?.title ?? "", [`features.${i}.text`]: row?.text ?? "", [`features.${i}.order`]: place(i, content.features.list.length) });
   }
   for (const i of range(L.items.rows)) {
     const row = content.items.list[i];
@@ -74,21 +83,28 @@ export function toFields(content) {
       [`items.${i}.note`]: row?.note ?? "",
       [`items.${i}.text`]: row?.text ?? "",
       [`items.${i}.icon`]: row?.icon ?? "",
-      [`items.${i}.order`]: String(i + 1),
+      [`items.${i}.order`]: place(i, content.items.list.length),
     });
     for (const t of range(L.items.tags)) fields[`items.${i}.tag.${t}`] = row?.tags[t] ?? "";
   }
   for (const i of range(L.info.rows)) {
     const row = content.info[i];
-    Object.assign(fields, { [`info.${i}.label`]: row?.label ?? "", [`info.${i}.value`]: row?.value ?? "", [`info.${i}.order`]: String(i + 1) });
+    const preset = !row || INFO_LABELS.includes(row.label);
+    Object.assign(fields, {
+      [`info.${i}.label`]: preset ? (row?.label ?? "") : CUSTOM,
+      [`info.${i}.custom`]: preset ? "" : row.label,
+      [`info.${i}.value`]: row?.value ?? "",
+      [`info.${i}.order`]: place(i, content.info.length),
+    });
   }
   return fields;
 }
 
 // 依「排在第幾個」排序。兩列填了同一個數字時，往前搬的排前面、往後搬的排後面，沒動的在中間，
-// 所以只改一列的數字，那一列就會剛好落在那個位置。
+// 所以只改一列的數字，那一列就會剛好落在那個位置。「有沒有動」是和表單預設的值（home，見 place()）比：
+// 新加的幾列預設都是「最後面」，沒動的話照格子的順序排。
 function arrange(rows) {
-  const moved = (row) => (row.order < row.slot + 1 ? 0 : row.order > row.slot + 1 ? 2 : 1);
+  const moved = (row) => (row.order < row.home ? 0 : row.order > row.home ? 2 : 1);
   return [...rows].sort((a, b) => a.order - b.order || moved(a) - moved(b) || a.slot - b.slot);
 }
 
@@ -113,9 +129,9 @@ export function parseFields(form, source) {
     if (length > max) errors[name] = `${label}最多 ${max} 個字，現在是 ${length} 個字。請寫短一點。`;
     return tidy;
   };
-  const order = (name, slot, rows) => {
+  const order = (name, slot, rows, count) => {
     const raw = form.get(name) ?? "";
-    const value = /^\d$/.test(raw) && Number(raw) >= 1 && Number(raw) <= rows ? Number(raw) : slot + 1;
+    const value = /^\d$/.test(raw) && Number(raw) >= 1 && Number(raw) <= rows ? Number(raw) : Math.min(slot, count) + 1;
     fields[name] = String(value);
     return value;
   };
@@ -138,7 +154,7 @@ export function parseFields(form, source) {
   const features = [];
   for (const slot of range(L.features.rows)) {
     const label = `「${words.features}」第 ${slot + 1} 項`;
-    const row = { slot, title: read(`features.${slot}.title`, L.features.rowTitle, `${label}的標題`), text: read(`features.${slot}.text`, L.features.rowText, `${label}的說明`), order: order(`features.${slot}.order`, slot, L.features.rows) };
+    const row = { slot, title: read(`features.${slot}.title`, L.features.rowTitle, `${label}的標題`), text: read(`features.${slot}.text`, L.features.rowText, `${label}的說明`), order: order(`features.${slot}.order`, slot, L.features.rows, source.features.list.length), home: Math.min(slot, source.features.list.length) + 1 };
     if (flag(`features.${slot}.remove`) || (!row.title && !row.text)) continue;
     if (!row.title) errors[`features.${slot}.title`] = `${label}少了標題。標題和說明都要寫；不要這一項，就把兩格都清空。`;
     if (!row.text) errors[`features.${slot}.text`] = `${label}少了說明。標題和說明都要寫；不要這一項，就把兩格都清空。`;
@@ -154,7 +170,7 @@ export function parseFields(form, source) {
       note: read(`items.${slot}.note`, L.items.note, `${label}的補充`),
       text: read(`items.${slot}.text`, L.items.text, `${label}的說明`),
       tags: range(L.items.tags).map((t) => read(`items.${slot}.tag.${t}`, L.items.tag, `${label}的標籤 ${t + 1}`)).filter(Boolean),
-      order: order(`items.${slot}.order`, slot, L.items.rows),
+      order: order(`items.${slot}.order`, slot, L.items.rows, source.items.list.length), home: Math.min(slot, source.items.list.length) + 1,
       // 照片不看表單：這一格原本的品項有照片，就跟著它。
       photo: source.items.list[slot]?.photo ?? "",
     };
@@ -169,10 +185,17 @@ export function parseFields(form, source) {
   const info = [];
   for (const slot of range(L.info.rows)) {
     const label = `資訊第 ${slot + 1} 列`;
-    const row = { slot, label: read(`info.${slot}.label`, L.info.label, `${label}的項目`), value: read(`info.${slot}.value`, L.info.value, `${label}的內容`), order: order(`info.${slot}.order`, slot, L.info.rows) };
-    if (flag(`info.${slot}.remove`) || (!row.label && !row.value)) continue;
-    if (!row.label) errors[`info.${slot}.label`] = `${label}少了項目（例如「地址」）。兩格都要寫；不要這一列，就把兩格都清空。`;
-    if (!row.value) errors[`info.${slot}.value`] = `${label}少了內容。兩格都要寫；不要這一列，就把兩格都清空。`;
+    // 項目：下拉選單選的那一個；選「自己寫」才看旁邊那一格（沒選「自己寫」時那一格寫了什麼都不管）。清單以外的值當作沒選。
+    const picked = form.get(`info.${slot}.label`) ?? "";
+    const kind = picked === CUSTOM || INFO_LABELS.includes(picked) ? picked : "";
+    fields[`info.${slot}.label`] = kind;
+    const custom = kind === CUSTOM ? read(`info.${slot}.custom`, L.info.label, `${label}自己寫的項目`) : "";
+    if (kind !== CUSTOM) fields[`info.${slot}.custom`] = (form.get(`info.${slot}.custom`) ?? "").slice(0, 4000);
+    const row = { slot, label: kind === CUSTOM ? custom : kind, value: read(`info.${slot}.value`, L.info.value, `${label}的內容`), order: order(`info.${slot}.order`, slot, L.info.rows, source.info.length), home: Math.min(slot, source.info.length) + 1 };
+    if (flag(`info.${slot}.remove`) || (!kind && !row.value)) continue;
+    if (!kind) errors[`info.${slot}.label`] = `${label}還沒選項目（例如「電話」「地址」）。不要這一列，就把內容清空。`;
+    else if (!row.label) errors[`info.${slot}.custom`] = `${label}選了「自己寫」，但是還沒寫項目的名稱。`;
+    if (!row.value) errors[`info.${slot}.value`] = `${label}少了內容。不要這一列，就把項目改回「請選擇」。`;
     info.push(row);
   }
 
@@ -194,6 +217,25 @@ export function parseFields(form, source) {
     missing,
   };
   return { fields, errors, cleaned, content };
+}
+
+// 表單是照著舊的內容畫的（別的分頁又存過一次）：不存檔，但是把客戶剛剛打的字留在重新畫的表單裡。
+// submitted：parseFields() 讀到的欄位；fresh：最新的內容。回傳 { fields, items }：
+// - 提醒清單的勾勾不留（它是照「第幾項」勾的，最新的清單可能已經不是那幾項）。
+// - 品項：照片跟著「第幾格」走，而重新畫的表單是照最新的內容配照片。所以最新的內容裡有品項放了照片、
+//   而且送來的品項名稱和最新的對不起來時，整區「品項」換成最新的內容（items: "reset"），
+//   不會把照片默默配到另一個品項上；沒有照片牽涉在內時留著客戶打的字，只提醒他那一區不一樣（items: "differ"）。
+export function carryOver(submitted, fresh) {
+  const latest = toFields(fresh);
+  const fields = { ...latest };
+  for (const [name, value] of Object.entries(submitted)) if (!name.startsWith("missing.")) fields[name] = value;
+  const names = (from) => range(L.items.rows).map((i) => (from[`items.${i}.remove`] === "1" ? "" : text(from[`items.${i}.name`] ?? "", 4000)));
+  const same = names(submitted).join("\n") === names(latest).join("\n");
+  if (same) return { fields, items: "same" };
+  if (!fresh.items.list.some((item) => item.photo)) return { fields, items: "differ" };
+  for (const name of Object.keys(fields)) if (/^items\.\d/.test(name)) delete fields[name];
+  for (const [name, value] of Object.entries(latest)) if (/^items\.\d/.test(name)) fields[name] = value;
+  return { fields, items: "reset" };
 }
 
 // ---------- 這次改了什麼 ----------
@@ -233,12 +275,13 @@ function match(olds, news, key) {
   return { pairs, removed: olds.filter((_, i) => !kept.has(i)), added: news.filter((_, j) => !taken.has(j)) };
 }
 
-function listChanges(key, keyLabel, fields, olds, news, gone = () => "") {
+// detail(row)：新加的那一項除了名稱還寫了什麼（「加了「電話」：0912-345-678」）。
+function listChanges(key, keyLabel, fields, olds, news, detail, gone = () => "") {
   const kind = "";
   const lines = [];
   const { pairs, removed, added } = match(olds, news, key);
   for (const row of removed) lines.push(`拿掉了${kind}${q(row[key])}${gone(row)}`);
-  for (const row of added) lines.push(`加了${kind}${q(row[key])}`);
+  for (const row of added) lines.push(`加了${kind}${q(row[key])}${detail(row) ? `：${short(detail(row))}` : ""}`);
   for (const [i, j] of pairs) {
     const [old, next] = [olds[i], news[j]];
     if (old[key] !== next[key]) lines.push(`${kind}${q(old[key])}的${keyLabel}改成${q(next[key])}`);
@@ -271,7 +314,7 @@ export function describeChanges(before, after) {
     },
     {
       title: words.features,
-      lines: [...head("features"), ...listChanges("title", "標題", [["text", "說明"]], before.features.list, after.features.list)],
+      lines: [...head("features"), ...listChanges("title", "標題", [["text", "說明"]], before.features.list, after.features.list, (row) => row.text)],
     },
     {
       title: words.items,
@@ -288,6 +331,7 @@ export function describeChanges(before, after) {
           ],
           before.items.list,
           after.items.list,
+          (row) => [row.note, row.text, row.tags.join("、")].filter(Boolean).join("／"),
           (row) => (row.photo ? "（它的照片也會一起從網站上拿掉）" : ""),
         ),
       ],
@@ -306,7 +350,7 @@ export function describeChanges(before, after) {
       lines: [
         ...changed("標題", before.contact.title, after.contact.title),
         ...changed("說明", before.contact.text, after.contact.text),
-        ...listChanges("label", "項目", [["value", "內容"]], before.info, after.info),
+        ...listChanges("label", "項目", [["value", "內容"]], before.info, after.info, (row) => row.value),
       ],
     },
     {

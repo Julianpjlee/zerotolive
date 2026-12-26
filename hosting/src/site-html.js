@@ -30,15 +30,16 @@ ${block.lead ? `<p class="lead">${escape(block.lead)}</p>` : ""}
 // 外框（.photo）的長寬比由 CSS 決定，圖片用 object-fit:cover 填滿，所以載入前後版面不會跳動。
 // width、height 是這個位置的比例；示意照片在清單裡有寫實際尺寸時用實際尺寸。
 const UPLOAD = /^upload:([0-9a-f]{32})$/;
-// 上傳的照片從哪個路徑拿。公開的網站固定是 /_z/photo/；只有預覽頁（siteBody() 的 photoBase）會換成帶著預覽鑰匙的路徑。
-// 這是每次畫頁面時由我們自己設定的值，不是客戶的字。
+// 上傳的照片從哪個路徑拿（base）。公開的網站固定是 /_z/photo/；只有預覽頁（siteBody() 的 photoBase）會換成帶著預覽鑰匙的路徑。
+// 這是每次畫頁面時由我們自己決定、一路當參數傳下來的值（不放在模組的變數裡，兩個請求不會互相影響），不是客戶的字。
 const PHOTO_BASE = "/_z/photo/";
-let photoBase = PHOTO_BASE;
+const PREVIEW_BASE = /^\/_z\/preview\/[0-9a-f]{64}\/photo\/$/;
 
-function source(ref, alt) {
+function source(ref, alt, base) {
+  if (base !== PHOTO_BASE && !PREVIEW_BASE.test(base)) return null;
   if (typeof ref !== "string" || !ref) return null;
   const upload = UPLOAD.exec(ref);
-  if (upload) return { src: `${photoBase}${upload[1]}`, alt, stock: false };
+  if (upload) return { src: `${base}${upload[1]}`, alt, stock: false };
   if (!ref.startsWith("stock:")) return null;
   const id = ref.slice(6);
   if (!Object.hasOwn(STOCK, id) || !/^[a-z0-9-]+$/.test(id)) return null;
@@ -49,8 +50,8 @@ function source(ref, alt) {
 }
 
 // 回傳 <figure>；沒有照片時回傳空字串。eager：第一個畫面的照片，不延後載入。
-function photo(ref, alt, { width, height, eager = false, className = "" }) {
-  const image = source(ref, alt);
+function photo(ref, alt, { base, width, height, eager = false, className = "" }) {
+  const image = source(ref, alt, base);
   if (!image) return "";
   const w = Number.isInteger(image.width) && Number.isInteger(image.height) ? image.width : width;
   const h = Number.isInteger(image.width) && Number.isInteger(image.height) ? image.height : height;
@@ -72,34 +73,64 @@ const LINE = new RegExp(`^line(?:\\s*id)?${SEPARATOR}(@?[A-Za-z0-9._-]{2,20})$`,
 // Instagram 自己的頁面，不是帳號。
 const INSTAGRAM_RESERVED = new Set(["explore", "accounts", "about", "developer", "direct", "reels", "stories", "legal", "privacy", "press", "api"]);
 
-function link(value) {
-  const digits = value.replace(/[\s()-]/g, "");
-  if (PHONE.test(digits)) return { label: "電話", text: value, href: `tel:${digits}`, action: "撥打電話" };
-  if (EMAIL.test(value) && !value.includes("..")) return { label: "Email", text: value, href: `mailto:${value}`, action: "寄 Email" };
-  const instagram = INSTAGRAM.exec(value)?.[1];
-  if (instagram && !/^\.|\.$|\.\./.test(instagram) && !INSTAGRAM_RESERVED.has(instagram.toLowerCase())) {
-    return { label: "IG", text: `@${instagram}`, href: `https://www.instagram.com/${instagram}/`, action: "到 IG 看看", external: true };
-  }
-  const line = LINE.exec(value)?.[1];
-  if (line && !/^@?id$/i.test(line) && /[A-Za-z0-9]/.test(line)) {
+// 標籤已經說了是 IG／LINE 的那一列，值可以只寫帳號（不必再寫一次「IG：」「LINE：」），字元的限制一樣。
+const INSTAGRAM_BARE = /^@?([A-Za-z0-9._]{3,30})$/;
+const LINE_BARE = /^(@?[A-Za-z0-9._-]{2,20})$/;
+
+// 四種寫法各自的檢查。每一種都是「整個值完全符合」才回傳連結，網址一律由我們自己組。
+const digitsOf = (value) => value.replace(/[\s()-]/g, "");
+const KINDS = {
+  tel: (value) => {
+    const digits = digitsOf(value);
+    return PHONE.test(digits) ? { label: "電話", text: value, href: `tel:${digits}`, action: "撥打電話" } : null;
+  },
+  mail: (value) => (EMAIL.test(value) && !value.includes("..") ? { label: "Email", text: value, href: `mailto:${value}`, action: "寄 Email" } : null),
+  instagram: (value, bare = false) => {
+    const name = (INSTAGRAM.exec(value) ?? (bare ? INSTAGRAM_BARE.exec(value) : null))?.[1];
+    if (!name || /^\.|\.$|\.\./.test(name) || INSTAGRAM_RESERVED.has(name.toLowerCase())) return null;
+    return { label: "IG", text: `@${name}`, href: `https://www.instagram.com/${name}/`, action: "到 IG 看看", external: true };
+  },
+  line: (value, bare = false) => {
+    // 只寫帳號的時候，看起來是電話的不當成 LINE 的帳號（網址會連到不存在的人）。
+    const id = (LINE.exec(value) ?? (bare && !PHONE.test(digitsOf(value)) ? LINE_BARE.exec(value) : null))?.[1];
+    if (!id || /^@?id$/i.test(id) || !/[A-Za-z0-9]/.test(id)) return null;
     // 前面有 @ 的是官方帳號，網址寫法和個人帳號不同。
-    const href = line.startsWith("@") ? `https://line.me/R/ti/p/${line}` : `https://line.me/ti/p/~${line}`;
-    return { label: "LINE", text: line, href, action: "加 LINE", external: true };
-  }
-  return null;
-}
+    const href = id.startsWith("@") ? `https://line.me/R/ti/p/${id}` : `https://line.me/ti/p/~${id}`;
+    return { label: "LINE", text: id, href, action: "加 LINE", external: true };
+  },
+};
+
+// 「聯絡方式」那一列：四種都試。
+const link = (value) => KINDS.tel(value) ?? KINDS.mail(value) ?? KINDS.instagram(value) ?? KINDS.line(value);
+
+// 哪些標籤的那一列可以做成連結（固定的這幾個，英文不分大小寫），以及各自只認哪一種寫法。
+// 其他標籤（地址、營業時間……）的值就算長得像電話或 Email，也只顯示文字：「0900-1800」不會變成電話。
+export const CONTACT_LABELS = {
+  聯絡方式: link,
+  電話: KINDS.tel,
+  手機: KINDS.tel,
+  line: (value) => KINDS.line(value, true),
+  ig: (value) => KINDS.instagram(value, true),
+  instagram: (value) => KINDS.instagram(value, true),
+  email: KINDS.mail,
+  信箱: KINDS.mail,
+};
 
 const anchor = (match, text, className = "") =>
   `<a${className ? ` class="${className}"` : ""} href="${escape(match.href)}"${match.external ? ' rel="noopener noreferrer"' : ""}>${text}</a>`;
 
-const contactLink = (row) => (row.label === "聯絡方式" ? link(row.value) : null);
+const contactLink = (row) => {
+  const key = row.label.toLowerCase();
+  return Object.hasOwn(CONTACT_LABELS, key) ? CONTACT_LABELS[key](row.value) : null;
+};
 
 function info(content) {
   return `<dl class="info">${content.info
     .map((row) => {
-      // 只有客戶填的「聯絡方式」那一列會做成連結；營業時間、地址寫成數字也不會被當成電話。
+      // 只有標籤是聯絡方式的那幾列（CONTACT_LABELS）會做成連結；營業時間、地址寫成數字也不會被當成電話。
+      // 「聯絡方式」認出來之後換成 電話／Email／IG／LINE；客戶自己選了「電話」「手機」這類標籤的，照他選的。
       const match = contactLink(row);
-      const label = match ? match.label : row.label;
+      const label = match && row.label === "聯絡方式" ? match.label : row.label;
       return `<div><dt>${escape(label)}</dt><dd>${match ? anchor(match, escape(match.text)) : escape(row.value)}</dd></div>`;
     })
     .join("")}</dl>`;
@@ -168,12 +199,12 @@ ${tags(item.tags)}`;
 // 品項的照片只會是客戶上傳的（normalize() 不讓示意照片放在品項上）。
 // shots：這一區有沒有任何一項有照片。有的話整區改成「上面一張圖」的排法，
 // 沒有照片的那幾項在同一個位置放同樣大小的色塊與圖示，整排才會對齊。
-const itemPhoto = (item, size, className = "") => photo(item.photo, item.name, { ...size, className });
+const itemPhoto = (item, base, size, className = "") => photo(item.photo, item.name, { ...size, base, className });
 
 const ITEM = {
   // 餐飲：拱形色塊加圖示；沒有合適的圖示就放名稱的第一個字。有照片時照片填滿拱形。
-  food: (item) => {
-    const shot = itemPhoto(item, { width: 600, height: 720 });
+  food: (item, base) => {
+    const shot = itemPhoto(item, base, { width: 600, height: 720 });
     return `<li class="card">
 ${
   shot
@@ -187,18 +218,18 @@ ${
   // 同一區有的有照片、有的沒有：沒有的那幾項加上 no-photo，桌機放一塊同樣大小的色塊，
   // 平板與手機退回原本的小圖示（整片空白的色塊在窄螢幕上太佔位置）。
   // solo：前後湊不成一對的那張照片，平板上單獨佔一整列（見 items()）。
-  service: (item, index, shots, solo) => {
+  service: (item, base, index, shots, solo) => {
     const mark = item.icon ? icon(item.icon) : `0${index + 1}`;
-    const shot = shots ? itemPhoto(item, { width: 900, height: 600 }, "shot") : "";
+    const shot = shots ? itemPhoto(item, base, { width: 900, height: 600 }, "shot") : "";
     return `<li class="row${shots && !shot ? " no-photo" : ""}${solo ? " solo" : ""}">
 ${shots ? shot || `<div class="shot blank" aria-hidden="true">${mark}</div>` : `<span class="badge" aria-hidden="true">${mark}</span>`}
 <div class="row-body">${itemText(item)}</div>
 </li>`;
   },
   // 個人作品：大數字加一小塊圖樣；有照片時圖樣換成一張大圖。
-  portfolio: (item, index, shots, solo) => {
+  portfolio: (item, base, index, shots, solo) => {
     const pattern = `pattern-${(index % 3) + 1}`;
-    const shot = shots ? itemPhoto(item, { width: 900, height: 675 }, "shot") : "";
+    const shot = shots ? itemPhoto(item, base, { width: 900, height: 675 }, "shot") : "";
     return `<li class="row${shots && !shot ? " no-photo" : ""}${solo ? " solo" : ""}">
 ${shots ? shot || `<div class="shot blank ${pattern}" aria-hidden="true">${item.icon ? icon(item.icon) : ""}</div>` : ""}
 <span class="number" aria-hidden="true">0${index + 1}</span>
@@ -208,10 +239,10 @@ ${shots ? "" : `<span class="badge ${pattern}" aria-hidden="true">${item.icon ? 
   },
 };
 
-function items(content) {
+function items(content, base) {
   const { list } = content.items;
   if (!list.length) return "";
-  const has = list.map((item) => Boolean(source(item.photo, "")));
+  const has = list.map((item) => Boolean(source(item.photo, "", base)));
   const shots = has.includes(true);
   // 兩欄的排法裡，沒有照片的項目自己佔一列，有照片的兩兩一排；
   // 連續幾張照片是單數時，最後一張湊不成對，標成 solo 讓它佔滿一列。
@@ -223,7 +254,7 @@ function items(content) {
   return `<section class="items" aria-labelledby="items">
 <div class="wrap">
 ${heading(content.items, "items")}
-<ol class="item-list count-${list.length}${shots ? " has-photos" : ""}">${list.map((item, index) => ITEM[content.template](item, index, shots, solo[index])).join("")}</ol>
+<ol class="item-list count-${list.length}${shots ? " has-photos" : ""}">${list.map((item, index) => ITEM[content.template](item, base, index, shots, solo[index])).join("")}</ol>
 </div>
 </section>`;
 }
@@ -236,10 +267,10 @@ const GALLERY = {
   portfolio: { title: "作品", alt: "的作品" },
 };
 
-function gallery(content) {
+function gallery(content, base) {
   const { title, alt } = GALLERY[content.template];
   const shots = content.photos.gallery
-    .map((ref, index) => photo(ref, `${content.name}${alt} ${index + 1}`, index === 0 ? { width: 1200, height: 900 } : { width: 800, height: 600 }))
+    .map((ref, index) => photo(ref, `${content.name}${alt} ${index + 1}`, index === 0 ? { base, width: 1200, height: 900 } : { base, width: 800, height: 600 }))
     .filter(Boolean);
   if (!shots.length) return "";
   return `<section class="gallery" aria-labelledby="gallery">
@@ -250,12 +281,12 @@ function gallery(content) {
 </section>`;
 }
 
-function story(content) {
+function story(content, base) {
   const { title, quote, text } = content.story;
   if (!text) return "";
   // 個人作品不放金句，改成一段大字。
   const showQuote = quote.length > 0 && content.template !== "portfolio";
-  const shot = photo(content.photos.story, `${content.name}的故事照片`, { width: 960, height: 1200 });
+  const shot = photo(content.photos.story, `${content.name}的故事照片`, { base, width: 960, height: 1200 });
   const body = `${showQuote ? `<div class="quote"><p>${quote.map((line) => `<span>${escape(line)}</span>`).join("")}</p></div>` : ""}
 <div class="story-text">
 ${eyebrow(content.story.eyebrow, title)}
@@ -323,7 +354,7 @@ const archSize = (name) => {
 };
 
 // 第一個畫面的照片。有照片時取代原本的圖案（拱門招牌、圓盤），服務業的項目清單縮小疊在照片下緣。
-const heroPhoto = (content, size) => photo(content.photos.hero, `${content.name}的照片`, { ...size, eager: true });
+const heroPhoto = (content, base, size) => photo(content.photos.hero, `${content.name}的照片`, { ...size, base, eager: true });
 
 const panel = (content) =>
   content.items.list.length
@@ -354,25 +385,20 @@ const ART = {
 
 // 回傳 <body> 內的 HTML。content 必須先經過 normalize()。
 // photoBase：預覽頁才給，格式固定是 /_z/preview/<64 個十六進位字元>/photo/；其他寫法一律當作沒給。
-export function siteBody(content, home, { photoBase: base = "" } = {}) {
-  photoBase = /^\/_z\/preview\/[0-9a-f]{64}\/photo\/$/.test(base) ? base : PHOTO_BASE;
-  try {
-    return render(content, home);
-  } finally {
-    photoBase = PHOTO_BASE;
-  }
+export function siteBody(content, home, { photoBase = "" } = {}) {
+  return render(content, home, typeof photoBase === "string" && PREVIEW_BASE.test(photoBase) ? photoBase : PHOTO_BASE);
 }
 
-function render(content, home) {
+function render(content, home, base) {
   const labels = LABELS[content.template];
-  const blocks = { features: features(content), items: items(content), gallery: gallery(content), story: story(content), contact: contact(content) };
+  const blocks = { features: features(content), items: items(content, base), gallery: gallery(content, base), story: story(content, base), contact: contact(content) };
   const order = Object.keys(labels).filter((id) => blocks[id]);
   const links = order.map((id) => [id, labels[id]]);
   // 個人作品有作品照片時，第一顆按鈕帶去作品。
   const targets = content.template === "portfolio" && blocks.gallery ? ["gallery", "contact"] : ["items", "contact"];
   const buttons = targets.filter((id) => blocks[id]).map((id) => [id, BUTTONS[content.template][id]]);
   const key = blocks.contact ? "contact" : (buttons[0]?.[0] ?? order[0]);
-  const shot = heroPhoto(content, HERO_SIZE[content.template]);
+  const shot = heroPhoto(content, base, HERO_SIZE[content.template]);
   const art = shot ? HERO_PHOTO[content.template](shot, content) : ART[content.template](content);
 
   return `<div class="site t-${content.template} p-${content.palette}">

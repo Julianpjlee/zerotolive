@@ -1,7 +1,7 @@
-import { basisOf, discardDraft, previewToken, publishDraft, readState, restorePrevious, saveDraft } from "./drafts.js";
-import { describeChanges, parseFields, toFields } from "./edit.js";
-import { deniedPage, editPage, reviewPage } from "./edit-pages.js";
-import { hash, readCookie, readForm, redirect } from "./http.js";
+import { basisOf, discardDraft, previewToken, publishDraft, readState, renewPreview, restorePrevious, saveDraft } from "./drafts.js";
+import { carryOver, describeChanges, parseFields, toFields } from "./edit.js";
+import { deniedPage, discardPage, editPage, reviewPage } from "./edit-pages.js";
+import { flashCookie, hash, readCookie, readFlash, readForm, redirect, spendFlash } from "./http.js";
 import { EDIT_BODY_MAX } from "./limits.js";
 import * as pages from "./pages.js";
 import { servePreviewPhoto } from "./photos.js";
@@ -13,17 +13,19 @@ import { ownsSite } from "./sites.js";
 // GET  /edit/<名稱>           表單（有草稿就接著改）
 // POST /edit/<名稱>           存成草稿 → 轉到 review
 // GET  /edit/<名稱>/review    這次改了什麼、看預覽、發布、放棄
-// GET  /edit/<名稱>/preview   轉到客戶網域上的預覽網址（不改任何資料）
+// GET  /edit/<名稱>/preview   轉到客戶網域上的預覽網址（預覽過期了才換一把新的鑰匙，其餘不改資料）
 // POST /edit/<名稱>/publish   發布草稿 → 轉回完成頁
+// GET  /edit/<名稱>/discard   「確定要放棄嗎？」
 // POST /edit/<名稱>/discard   放棄草稿 → 轉回完成頁
 // POST /edit/<名稱>/restore   回到上一版 → 轉回完成頁
 
 export const EDIT_PATH = /^\/edit\/([a-z0-9-]{1,40})(?:\/(review|preview|publish|discard|restore))?$/;
-const METHODS = { "": ["GET", "POST"], review: ["GET"], preview: ["GET"], publish: ["POST"], discard: ["POST"], restore: ["POST"] };
+const METHODS = { "": ["GET", "POST"], review: ["GET"], preview: ["GET"], publish: ["POST"], discard: ["GET", "POST"], restore: ["POST"] };
 
 const FORM_ERROR = "送出的內容太長或格式不對，請再試一次。";
 const BUSY = "現在太忙了，請稍後再試一次。";
-const MOVED = "這一頁打開之後，內容又被改過了（可能是在別的分頁）。下面是最新的內容，請在這裡重新改一次。";
+const MOVED = "這一頁打開之後，內容又被改過了（可能是在別的分頁），所以這次沒有存。你剛剛打的字還在，請檢查後再存一次。";
+const DISCARD_MOVED = "這份修改在別的地方又存過一次，所以剛剛沒有放棄。確定不要的話，請再按一次。";
 
 export const RESTORE_ERRORS = {
   form: [400, "送出的格式不對，請從這一頁再按一次「回到上一版」。"],
@@ -43,9 +45,14 @@ export async function handleEdit(request, env, { slug, action = "", method, url,
   const state = await readState(env, slug);
   if (!state) return pages.notFound();
   const { live, draft } = state;
-  const done = (did = "") => redirect(`/done/${slug}${did ? `?did=${did}` : ""}`);
+  // 做完之後那句話的代號放在很快過期的 Cookie 裡（http.js 的 flashCookie()），不放在網址上。
+  const done = (did = "") => redirect(`/done/${slug}`, did ? [flashCookie(slug, did)] : []);
   const review = (extra = {}, status = 200) =>
-    reviewPage({ slug, groups: describeChanges(live.content, draft.content), at: draft.at, stale: draft.stale, cleaned: url.searchParams.get("note") === "cleaned", ...extra }, status);
+    spendFlash(
+      request,
+      slug,
+      reviewPage({ slug, groups: describeChanges(live.content, draft.content), at: draft.at, stale: draft.stale, cleaned: readFlash(request, slug, ["cleaned"]) === "cleaned", ...extra }, status),
+    );
 
   if (action === "") {
     // 過期的草稿不能接著改（存了也發布不了），帶去說明的那一頁。
@@ -56,15 +63,27 @@ export async function handleEdit(request, env, { slug, action = "", method, url,
 
     const form = await readForm(request, EDIT_BODY_MAX);
     if (!form) return editPage({ ...view, error: FORM_ERROR }, 400);
-    if (form.get("basis") !== view.basis) return editPage({ ...view, error: MOVED }, 409);
     const { fields, errors, cleaned, content } = parseFields(form, source);
+    // 表單是照著舊的內容畫的：不存，照最新的內容重新畫，客戶打的字留著（照片怎麼配見 carryOver()）。
+    const moved = (latest) => {
+      const fresh = latest.draft?.content ?? latest.live.content;
+      const kept = carryOver(fields, fresh);
+      const problems = Object.fromEntries(Object.entries(parseFields(new URLSearchParams(kept.fields), fresh).errors));
+      return editPage({ ...view, source: fresh, basis: basisOf(latest), draft: Boolean(latest.draft), fields: kept.fields, errors: problems, kept: kept.items, error: MOVED }, 409);
+    };
+    if (form.get("basis") !== view.basis) return moved(state);
     if (Object.keys(errors).length) return editPage({ ...view, fields, errors }, 400);
     const result = await saveDraft(env, slug, content, { secret, basis: view.basis });
     if (result.same) return done("same");
-    if (result.content) return redirect(`/edit/${slug}/review${cleaned ? "?note=cleaned" : ""}`);
+    if (result.content) return redirect(`/edit/${slug}/review`, cleaned ? [flashCookie(slug, "cleaned")] : []);
     if (result.error === "stale") return redirect(`/edit/${slug}/review`);
     if (result.error === "required") return editPage({ ...view, fields, errors: { name: "名稱和主標題一定要寫。" } }, 400);
-    return editPage({ ...view, fields, error: result.error === "moved" ? MOVED : BUSY }, result.error === "moved" ? 409 : 503);
+    if (result.error === "moved") {
+      const latest = await readState(env, slug);
+      if (!latest) return pages.notFound();
+      return latest.draft?.stale ? redirect(`/edit/${slug}/review`) : moved(latest);
+    }
+    return editPage({ ...view, fields, error: BUSY }, 503);
   }
 
   if (action === "restore") {
@@ -77,17 +96,34 @@ export async function handleEdit(request, env, { slug, action = "", method, url,
   }
 
   // 下面的都要有草稿；沒有就回完成頁（已經發布或放棄了）。
-  if (action === "discard") {
-    if (!(await readForm(request))) return draft ? review({ error: FORM_ERROR }, 400) : done();
-    await discardDraft(env, slug);
-    return done(draft ? "discarded" : "");
-  }
   if (!draft) return done();
+  if (action === "discard") {
+    if (method === "GET") return discardPage({ slug, at: draft.at });
+    // 表單帶著那一頁看到的草稿時間；別的分頁又存過（時間對不上）就不放棄，說明原因。
+    const form = await readForm(request);
+    const at = number(form?.get("at"));
+    if (!form || at === null) return discardPage({ slug, at: draft.at, error: FORM_ERROR }, 400);
+    const result = await discardDraft(env, slug, { at });
+    if (!result.error) return done("discarded");
+    if (result.error === "none") return done();
+    const latest = await readState(env, slug);
+    return latest?.draft ? discardPage({ slug, at: latest.draft.at, error: DISCARD_MOVED }, 409) : done();
+  }
   if (action === "review") return review();
   if (action === "preview") {
+    const to = (token) => redirect(`${url.protocol}//${slug}.${base}/_z/preview/${token}`);
+    // 預覽的鑰匙過期了：換一把新的（舊的網址不會復活）。同時有別的請求換過，就用資料庫裡現在的那一把。
+    if (draft.expired) {
+      const renewed = await renewPreview(env, slug, secret, draft);
+      if (renewed) return to(renewed);
+      const latest = await readState(env, slug);
+      if (!latest?.draft) return done();
+      const token = await previewToken(slug, secret, latest.draft.salt);
+      return (await hash(token)) === latest.draft.tokenHash ? to(token) : pages.notFound();
+    }
     const token = await previewToken(slug, secret, draft.salt);
     if ((await hash(token)) !== draft.tokenHash) return pages.notFound();
-    return redirect(`${url.protocol}//${slug}.${base}/_z/preview/${token}`);
+    return to(token);
   }
 
   // publish
@@ -108,10 +144,11 @@ export async function handleEdit(request, env, { slug, action = "", method, url,
 }
 
 // 客戶網域上的預覽：/_z/preview/<鑰匙> 與 /_z/preview/<鑰匙>/photo/<代號>。
-// 鑰匙雜湊後要和草稿存的一樣；沒有草稿（已經發布或放棄）、鑰匙不對，一律回傳 null（呼叫的人回 404）。
+// 鑰匙雜湊後要和草稿存的一樣；沒有草稿（已經發布或放棄）、鑰匙不對、鑰匙過期（超過 PREVIEW_HOURS），
+// 一律回傳 null（呼叫的人回同一頁 404，不說是哪一種）。
 export async function showPreview(env, slug, token, photo, home) {
   const state = await readState(env, slug);
-  if (!state?.draft || (await hash(token)) !== state.draft.tokenHash) return null;
+  if (!state?.draft || state.draft.expired || (await hash(token)) !== state.draft.tokenHash) return null;
   if (photo) return servePreviewPhoto(env, slug, photo, state.draft.content);
   return pages.previewPage(state.draft.content, home, { slug, token });
 }

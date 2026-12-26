@@ -17,18 +17,18 @@ export function createPage({ prompt = "", contact = "", address = "", hours = ""
 <p class="muted">不用註冊。按下「生成」，就會拿到一個完整的網站和網址。</p>
 ${error ? `<p class="error" role="alert">${escape(error)}</p>` : ""}
 <form method="post" action="/">
-<label for="prompt">你要做什麼網站？</label>
+<label for="prompt">你要做什麼網站？<span class="limit">最多 ${PROMPT_MAX} 個字</span></label>
 <textarea id="prompt" name="prompt" required maxlength="${PROMPT_MAX}" placeholder="例如：小巷咖啡，在台南巷子裡賣手沖咖啡和自己烤的司康、肉桂捲，週一公休。">${escape(prompt)}</textarea>
 <p class="muted small hint">寫出名字、在做什麼、想讓客人知道的事。</p>
-<label for="contact">客人怎麼聯絡你？<span class="muted small">（可以先不填）</span></label>
+<label for="contact">客人怎麼聯絡你？<span class="muted small">（可以先不填）</span><span class="limit">最多 ${CONTACT_MAX} 個字</span></label>
 <input id="contact" name="contact" maxlength="${CONTACT_MAX}" value="${escape(contact)}" placeholder="例如：0912-345-678，或 IG：@alleycoffee">
 <p class="muted small hint">只填一種：電話、Email、「IG：@帳號」或「LINE：帳號」，網站上會變成可以直接點的按鈕。</p>
 <details${address || hours ? " open" : ""}>
 <summary>想多填一點（可以跳過）</summary>
 <p class="muted small hint">這兩項只會照你寫的放上網站，我們不會自己編。</p>
-<label for="address">地址或地區</label>
+<label for="address">地址或地區<span class="limit">最多 ${EXTRA_MAX} 個字</span></label>
 <input id="address" name="address" maxlength="${EXTRA_MAX}" value="${escape(address)}" placeholder="例如：台南市中西區，或 只服務大台北">
-<label for="hours">營業／服務時間</label>
+<label for="hours">營業／服務時間<span class="limit">最多 ${EXTRA_MAX} 個字</span></label>
 <input id="hours" name="hours" maxlength="${EXTRA_MAX}" value="${escape(hours)}" placeholder="例如：週二到週日 10:00–18:00">
 </details>
 <button type="submit">生成</button>
@@ -49,8 +49,12 @@ select:focus,input[type=file]:focus{outline:3px solid #a7f3d0;border-color:#0478
 .todo .placed{list-style:none;margin:.5rem 0 0;padding:0}
 .todo .placed li{display:flex;justify-content:space-between;align-items:center;gap:1rem;margin:0;padding:.625rem 0;border-bottom:1px solid #e4e4e7}
 .todo .placed form{flex:none}
-.todo .placed button{width:auto;margin:0;padding:.375rem 1rem;font-size:.875rem;color:#b91c1c;background:#fff;border:1px solid #fca5a5;border-radius:999px}
+.todo .placed button{width:auto;min-width:4.5rem;min-height:2.75rem;margin:0;padding:.375rem 1rem;font-size:.875rem;color:#b91c1c;background:#fff;border:1px solid #fca5a5;border-radius:999px}
 .todo .placed button:hover{background:#fef2f2}
+.todo details.more{margin-top:.75rem}
+.todo details.more summary{min-height:2.75rem;display:flex;align-items:center;padding:0;font-weight:400;font-size:.875rem;color:#047857}
+.todo details.more p{margin:0 0 .875rem}
+.notice.did{margin:1.25rem 0 0;font-weight:600}
 `;
 
 // 完成頁標題下面那句說明。內容怎麼來的，就老實說哪一句；代號是固定的這幾個，網址上寫別的一律當作沒有。
@@ -123,7 +127,11 @@ ${list}
   }
   return `<div class="todo">
 <h2>放上自己的照片</h2>
-<p class="muted small">照片會馬上出現在網站上。這個網站還可以再放 ${left} 張（最多留 ${PHOTOS_PER_SITE} 張、合計 ${megabytes(PHOTOS_SITE_BYTES)}，現在留著 ${usage.count} 張、${megabytes(usage.bytes)}）。剛換掉或拿掉的照片會先留著、也算在裡面，這樣「回到上一版」照片還在；等你下一次修改或換照片才會刪除。</p>
+<p class="muted small">照片會馬上出現在網站上。這個網站還可以再放 ${left} 張。</p>
+<details class="more">
+<summary>詳細說明</summary>
+<p class="muted small">最多留 ${PHOTOS_PER_SITE} 張、合計 ${megabytes(PHOTOS_SITE_BYTES)}，現在留著 ${usage.count} 張、${megabytes(usage.bytes)}。剛換掉或拿掉的照片會先留著、也算在裡面，這樣「回到上一版」照片還在；等你下一次修改或換照片才會刪除。</p>
+</details>
 <form method="post" action="/done/${slug}/photo${query}" enctype="multipart/form-data" data-photo-form>
 <label for="slot">要放在哪裡？</label>
 <select id="slot" name="slot">
@@ -139,9 +147,14 @@ ${list}
 }
 
 // 「修改網站」：只給建立者。沒有草稿時是一顆「修改網站內容」；有草稿時帶去「這次改了什麼」。
-// 有上一版而且沒有草稿時，多一顆「回到上一版」（一般的表單）。live、prev 是版號，draft、prev.at 是時間，都是數字。
+// 有上一版而且沒有草稿時，多一顆「回到上一版」（一般的表單）。live、prev 是版號，draft、liveAt、prev.at 是時間，都是數字。
+// 版號只會往上加，所以「公開的版號比上一版小」只有一種可能：剛剛按過「回到上一版」（兩版對調了）。
+// 這時候那顆按鈕做的事是「換回剛才那一版」，就照實這樣寫；兩版各是什麼時候發布的都寫出來。
 function editBox({ slug, versions }) {
   const { live, prev, draft } = versions;
+  const swapped = Boolean(prev) && live < prev.version;
+  const back = swapped ? "換回剛才那一版" : "回到上一版";
+  const now = versions.liveAt ? `現在網站上的是 ${when(versions.liveAt)} 發布的那一版。` : "";
   return `<div class="todo">
 <h2>修改網站</h2>
 ${
@@ -154,27 +167,27 @@ ${
 }
 ${
   prev && !draft
-    ? `<h3>回到上一版</h3>
-<p class="muted small">上一版是 ${when(prev.at)} 發布的。按下去，網站馬上換回那一版；想換回來，再按一次就好。</p>
-<form method="post" action="/edit/${slug}/restore"><input type="hidden" name="live" value="${live}"><input type="hidden" name="prev" value="${prev.version}"><button class="secondary" type="submit">回到上一版</button></form>`
+    ? `<h3>${back}</h3>
+<p class="muted small">${now}${swapped ? "剛才那一版" : "上一版"}是 ${when(prev.at)} 發布的。按下去，網站馬上換回那一版；想再換回來，再按一次就好。</p>
+<form method="post" action="/edit/${slug}/restore"><input type="hidden" name="live" value="${live}"><input type="hidden" name="prev" value="${prev.version}"><button class="secondary" type="submit">${back}</button></form>`
     : ""
 }
 </div>`;
 }
 
-// 做完一件事轉回完成頁時，最上面的那句話。代號是固定的這幾個（網址上的 ?did=），寫別的一律當作沒有。
+// 做完一件事轉回完成頁時，最上面的那句話。代號是固定的這幾個，放在只顯示一次的 Cookie 裡
+// （src/http.js 的 flashCookie()，不放在網址上：網址誰都可以寫）；Cookie 裡寫別的一律當作沒有。
 export const DID = {
   published: "發布了，網站已經換成新的內容。",
   discarded: "那份修改已經放棄，網站沒有變。",
-  restored: "已經回到上一版。想換回來，再按一次「回到上一版」就好。",
+  restored: "網站已經換成另一版了。想換回來，下面「修改網站」裡有一顆按鈕可以換。",
   same: "內容和現在的網站一模一樣，所以沒有存。",
 };
-export const readDid = (value) => (Object.hasOwn(DID, value) ? value : "");
 
 // owner：這個瀏覽器是不是建立網站的那一個。不是的話只顯示網址，不顯示還沒提供的資料，也沒有照片表單。
 // slug、usage（{ count, bytes }：現在用了幾張、多少位元組）：有給 slug 才顯示照片表單。error：上傳失敗時的說明。
 // note：標題下面的說明是哪一句（NOTES 的代號）。simulated 是舊的寫法，等於 note: "sample"。
-// versions（只有建立者）：{ live（版號）, prev: { version, at } | null, draft: { at } | null, items（這個版型怎麼叫品項） }。
+// versions（只有建立者）：{ live（版號）, liveAt（公開那一版的發布時間）, prev: { version, at } | null, draft: { at } | null, items（這個版型怎麼叫品項） }。
 // did：剛做完的事（DID 的代號），只給建立者看。
 export function donePage({ content, url, note = "", simulated = false, owner = false, slug = "", usage = { count: 0, bytes: 0 }, error = "", status = 200, versions = null, did = "" }) {
   const upload = owner && Boolean(slug);
@@ -191,9 +204,9 @@ export function donePage({ content, url, note = "", simulated = false, owner = f
 <h1>網站上線了</h1>
 ${which ? `<p class="note small">${NOTES[which]}</p>` : ""}
 <p class="muted">「${escape(content.name)}」的網站做好了（${TEMPLATES[content.template].label}版型）。網址在下面，現在就能打開，也可以直接傳給別人。</p>
+${owner && Object.hasOwn(DID, did) ? `<p class="notice did" role="status">${DID[did]}</p>` : ""}
 <a class="address" href="${escape(url)}">${escape(url)}</a>
 <a class="button" href="${escape(url)}">打開我的網站</a>
-${owner && Object.hasOwn(DID, did) ? `<p class="notice" role="status">${DID[did]}</p>` : ""}
 ${error ? `<p class="error" role="alert">${escape(error)}</p>` : ""}
 ${upload && versions ? editBox({ slug, versions }) : ""}
 ${upload ? photoForm({ slug, content, usage, note: which, locked }) : ""}
@@ -262,6 +275,21 @@ export function siteIcon(content) {
       "cache-control": "public, max-age=300",
     },
   });
+}
+
+// 客戶的網域上，預覽的網址打不開的時候（鑰匙不對、過期、草稿已經發布或放棄、根本沒有這個網站）：一律是這一頁，
+// 不說是哪一種，也不放任何網站的內容。連回完成頁的網址是我們用網域上的名稱自己組的。不留快取、不給搜尋引擎。
+export function previewGone(home, slug) {
+  const response = page({
+    status: 404,
+    title: "這個預覽已經過期了",
+    head: `<meta name="robots" content="noindex, nofollow">`,
+    body: `<main><h1>這個預覽已經過期了</h1>
+<p>請回到完成頁，從「修改網站」再開一次預覽。你的網站沒有受影響。</p>
+<a class="button" href="${escape(home)}/done/${escape(slug)}">回到完成頁</a></main>`,
+  });
+  response.headers.set("x-robots-tag", "noindex, nofollow");
+  return response;
 }
 
 export function notFound() {

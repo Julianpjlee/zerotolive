@@ -21,3 +21,7 @@ export const GALLERY_MAX = 6;
 // 瀏覽器端的縮圖（/_z/upload.js）：檔案超過 PHOTO_SHRINK_OVER 或長邊超過 PHOTO_SHRINK_SIDE 就先縮小再上傳。
 export const PHOTO_SHRINK_OVER = 1_000_000;
 export const PHOTO_SHRINK_SIDE = 2000;
+// 預覽的網址最多可以用幾個小時。過期後建立者從後台再開一次預覽，會拿到新的網址（見 src/drafts.js）。
+export const PREVIEW_HOURS = 48;
+// 做完一件事轉回頁面時，那句話的代號放在一個很快就過期的 Cookie 裡（見 src/http.js 的 flashCookie()）。
+export const FLASH_SECONDS = 60;
