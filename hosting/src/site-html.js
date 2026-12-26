@@ -1,8 +1,10 @@
 import { escape } from "./html.js";
 import { icon } from "./icons.js";
+import { STOCK } from "./stock.js";
 
-// 客戶網站的版面全部固定在這個檔案與 site-css.js，客戶與 AI 只能提供文字、從清單選圖示。
-// 圖案都是自己畫的 SVG 與 CSS，不用外部圖片。三種版型的區塊順序與長相刻意不同。
+// 客戶網站的版面全部固定在這個檔案與 site-css.js，客戶與 AI 只能提供文字、從清單選圖示與照片。
+// 圖案都是自己畫的 SVG 與 CSS；照片只有內建的示意照片與客戶自己上傳的，網址由我們自己組。
+// 每個放照片的位置在沒有照片時都維持原本的設計。三種版型的區塊順序與長相刻意不同。
 // class 名稱只從這個檔案裡寫死的字串組出來，不會放進任何客戶的字。
 
 const first = (value) => escape([...value][0] ?? "");
@@ -20,6 +22,36 @@ ${eyebrow(block.eyebrow, block.title)}
 <h2 id="${id}">${escape(block.title)}</h2>
 ${block.lead ? `<p class="lead">${escape(block.lead)}</p>` : ""}
 </div>`;
+
+// 照片。ref 只有兩種寫法（normalize() 已經檢查過，這裡再對一次，對不上就當作沒有照片）：
+// - stock:<代號>　內建示意照片，檔案在 public/_z/stock/<代號>.jpg。一定帶「示意圖」標籤，
+//   免得訪客以為是這家店的實際商品或作品。
+// - upload:<32 個十六進位字元>　客戶上傳的照片，網址 /_z/photo/<代號>，沒有標籤。
+// 外框（.photo）的長寬比由 CSS 決定，圖片用 object-fit:cover 填滿，所以載入前後版面不會跳動。
+// width、height 是這個位置的比例；示意照片在清單裡有寫實際尺寸時用實際尺寸。
+const UPLOAD = /^upload:([0-9a-f]{32})$/;
+
+function source(ref, alt) {
+  if (typeof ref !== "string" || !ref) return null;
+  const upload = UPLOAD.exec(ref);
+  if (upload) return { src: `/_z/photo/${upload[1]}`, alt, stock: false };
+  if (!ref.startsWith("stock:")) return null;
+  const id = ref.slice(6);
+  if (!Object.hasOwn(STOCK, id) || !/^[a-z0-9-]+$/.test(id)) return null;
+  const entry = STOCK[id];
+  return { src: `/_z/stock/${id}.jpg`, alt: entry.alt, stock: true, width: entry.width, height: entry.height };
+}
+
+// 回傳 <figure>；沒有照片時回傳空字串。eager：第一個畫面的照片，不延後載入。
+function photo(ref, alt, { width, height, eager = false, className = "" }) {
+  const image = source(ref, alt);
+  if (!image) return "";
+  const w = Number.isInteger(image.width) && Number.isInteger(image.height) ? image.width : width;
+  const h = Number.isInteger(image.width) && Number.isInteger(image.height) ? image.height : height;
+  return `<figure class="photo${className ? ` ${className}` : ""}${image.stock ? " stock" : ""}"><img src="${escape(image.src)}" alt="${escape(image.alt)}" width="${w}" height="${h}"${
+    eager ? ' fetchpriority="high"' : ' loading="lazy"'
+  } decoding="async">${image.stock ? `<span class="stock-tag">示意圖</span>` : ""}</figure>`;
+}
 
 const tags = (list) => (list.length ? `<ul class="tags">${list.map((tag) => `<li>${escape(tag)}</li>`).join("")}</ul>` : "");
 
@@ -76,10 +108,10 @@ function header(content, links) {
 </header>`;
 }
 
-function hero(content, art, buttons) {
+function hero(content, art, buttons, shot) {
   const { headline, lead } = content.hero;
   const [primary, secondary] = buttons;
-  return `<section class="hero${art ? "" : " solo"}" id="top">
+  return `<section class="hero${art ? "" : " solo"}${shot ? " has-photo" : ""}" id="top">
 <div class="wrap">
 <div class="hero-text">
 ${eyebrow(content.hero.eyebrow)}
@@ -126,32 +158,78 @@ ${item.note ? `<p class="note">${escape(item.note)}</p>` : ""}
 ${item.text ? `<p class="text">${escape(item.text)}</p>` : ""}
 ${tags(item.tags)}`;
 
+// 品項的照片只會是客戶上傳的（normalize() 不讓示意照片放在品項上）。
+// shots：這一區有沒有任何一項有照片。有的話整區改成「上面一張圖」的排法，
+// 沒有照片的那幾項在同一個位置放同樣大小的色塊與圖示，整排才會對齊。
+const itemPhoto = (item, size, className = "") => photo(item.photo, `${item.name} 的照片`, { ...size, className });
+
 const ITEM = {
-  // 餐飲：拱形色塊加圖示；沒有合適的圖示就放名稱的第一個字。
-  food: (item) => `<li class="card">
-<div class="tile" aria-hidden="true">${item.icon ? icon(item.icon) : `<span class="initial">${first(item.name)}</span>`}</div>
+  // 餐飲：拱形色塊加圖示；沒有合適的圖示就放名稱的第一個字。有照片時照片填滿拱形。
+  food: (item) => {
+    const shot = itemPhoto(item, { width: 600, height: 720 });
+    return `<li class="card">
+${
+  shot
+    ? `<div class="tile has-photo">${shot}</div>`
+    : `<div class="tile" aria-hidden="true">${item.icon ? icon(item.icon) : `<span class="initial">${first(item.name)}</span>`}</div>`
+}
 <div class="card-body">${itemText(item)}</div>
-</li>`,
-  // 服務業：一格一項，上面是圖示。
-  service: (item, index) => `<li class="row">
-<span class="badge" aria-hidden="true">${item.icon ? icon(item.icon) : `0${index + 1}`}</span>
+</li>`;
+  },
+  // 服務業：一格一項，上面是圖示；有照片時上面是一張橫的照片。
+  service: (item, index, shots) => {
+    const mark = item.icon ? icon(item.icon) : `0${index + 1}`;
+    return `<li class="row">
+${
+  shots
+    ? itemPhoto(item, { width: 900, height: 600 }, "shot") || `<div class="shot blank" aria-hidden="true">${mark}</div>`
+    : `<span class="badge" aria-hidden="true">${mark}</span>`
+}
 <div class="row-body">${itemText(item)}</div>
-</li>`,
-  // 個人作品：大數字加一小塊圖樣。
-  portfolio: (item, index) => `<li class="row">
+</li>`;
+  },
+  // 個人作品：大數字加一小塊圖樣；有照片時圖樣換成一張大圖。
+  portfolio: (item, index, shots) => {
+    const pattern = `pattern-${(index % 3) + 1}`;
+    return `<li class="row">
+${shots ? itemPhoto(item, { width: 900, height: 675 }, "shot") || `<div class="shot blank ${pattern}" aria-hidden="true">${item.icon ? icon(item.icon) : ""}</div>` : ""}
 <span class="number" aria-hidden="true">0${index + 1}</span>
-<span class="badge pattern-${(index % 3) + 1}" aria-hidden="true">${item.icon ? icon(item.icon) : ""}</span>
+${shots ? "" : `<span class="badge ${pattern}" aria-hidden="true">${item.icon ? icon(item.icon) : ""}</span>`}
 <div class="row-body">${itemText(item)}</div>
-</li>`,
+</li>`;
+  },
 };
 
 function items(content) {
   const { list } = content.items;
   if (!list.length) return "";
+  const shots = list.some((item) => source(item.photo, ""));
   return `<section class="items" aria-labelledby="items">
 <div class="wrap">
 ${heading(content.items, "items")}
-<ol class="item-list count-${list.length}">${list.map(ITEM[content.template]).join("")}</ol>
+<ol class="item-list count-${list.length}${shots ? " has-photos" : ""}">${list.map((item, index) => ITEM[content.template](item, index, shots)).join("")}</ol>
+</div>
+</section>`;
+}
+
+// 照片區：只放客戶自己上傳的照片（normalize() 不讓示意照片進來）。
+// 餐飲是「店內照片」，服務業是「實際照片」；個人作品是「作品」，緊接在第一個畫面後面，是那個版型的主角。
+const GALLERY = {
+  food: { title: "店內照片", alt: "的店內照片" },
+  service: { title: "實際照片", alt: "的實際照片" },
+  portfolio: { title: "作品", alt: "的作品" },
+};
+
+function gallery(content) {
+  const { title, alt } = GALLERY[content.template];
+  const shots = content.photos.gallery
+    .map((ref, index) => photo(ref, `${content.name} ${alt} ${index + 1}`, index === 0 ? { width: 1200, height: 900 } : { width: 800, height: 600 }))
+    .filter(Boolean);
+  if (!shots.length) return "";
+  return `<section class="gallery" aria-labelledby="gallery">
+<div class="wrap">
+<div class="heading"><h2 id="gallery">${title}</h2></div>
+<ul class="shots count-${shots.length}">${shots.map((shot) => `<li>${shot}</li>`).join("")}</ul>
 </div>
 </section>`;
 }
@@ -161,14 +239,17 @@ function story(content) {
   if (!text) return "";
   // 個人作品不放金句，改成一段大字。
   const showQuote = quote.length > 0 && content.template !== "portfolio";
-  return `<section class="story${showQuote ? "" : " plain"}" aria-labelledby="story">
-<div class="wrap">
-${showQuote ? `<div class="quote"><p>${quote.map((line) => `<span>${escape(line)}</span>`).join("")}</p></div>` : ""}
+  const shot = photo(content.photos.story, `${content.name} 的照片`, { width: 960, height: 1200 });
+  const body = `${showQuote ? `<div class="quote"><p>${quote.map((line) => `<span>${escape(line)}</span>`).join("")}</p></div>` : ""}
 <div class="story-text">
 ${eyebrow(content.story.eyebrow, title)}
 <h2 id="story">${escape(title)}</h2>
 <div class="prose">${paragraphs(text)}</div>
-</div>
+</div>`;
+  // 有照片時：照片一欄、文字一欄，金句併進文字那一欄。沒有照片時和原本完全一樣。
+  return `<section class="story${showQuote ? "" : " plain"}${shot ? " has-photo" : ""}" aria-labelledby="story">
+<div class="wrap">
+${shot ? `<div class="story-photo">${shot}</div>\n<div class="story-main">\n${body}\n</div>` : body}
 </div>
 </section>`;
 }
@@ -207,16 +288,16 @@ ${links.length ? `<nav aria-label="頁尾選單">${links.map(([id, label]) => `<
 }
 
 const LABELS = {
-  food: { features: "特色", items: "品項", story: "故事", contact: "來店資訊" },
-  service: { items: "服務項目", features: "特色", story: "關於我們", contact: "聯絡" },
-  portfolio: { items: "接案項目", story: "關於我", features: "合作方式", contact: "聯絡" },
+  food: { features: "特色", items: "品項", gallery: "照片", story: "故事", contact: "來店資訊" },
+  service: { items: "服務項目", gallery: "照片", features: "特色", story: "關於我們", contact: "聯絡" },
+  portfolio: { gallery: "作品", items: "接案項目", story: "關於我", features: "合作方式", contact: "聯絡" },
 };
 
 // 第一個畫面的兩顆按鈕：帶去品項與聯絡區塊。
 const BUTTONS = {
   food: { items: "看看賣什麼", contact: "怎麼找到我們" },
   service: { items: "看服務項目", contact: "聯絡我們" },
-  portfolio: { items: "看接案項目", contact: "找我聊聊" },
+  portfolio: { gallery: "看作品", items: "看接案項目", contact: "找我聊聊" },
 };
 
 // 拱門裡的店名：字多就縮小，再多就只放第一個字。
@@ -224,6 +305,23 @@ const archSize = (name) => {
   const length = [...name].length;
   return length > 10 ? "initial" : length > 6 ? "long" : "short";
 };
+
+// 第一個畫面的照片。有照片時取代原本的圖案（拱門招牌、圓盤），服務業的項目清單縮小疊在照片下緣。
+const heroPhoto = (content, size) => photo(content.photos.hero, `${content.name} 的照片`, { ...size, eager: true });
+
+const panel = (content) =>
+  content.items.list.length
+    ? `<div class="panel"><p class="panel-title">服務項目</p><ul>${content.items.list
+        .map((item) => `<li>${item.icon ? icon(item.icon) : ""}<span>${escape(item.name)}</span></li>`)
+        .join("")}</ul></div>`
+    : "";
+
+const HERO_PHOTO = {
+  food: (shot) => `<div class="hero-photo"><span class="sun" aria-hidden="true"></span>${shot}</div>`,
+  service: (shot, content) => `<div class="hero-media">${shot}${panel(content)}</div>`,
+  portfolio: (shot) => `<div class="hero-photo">${shot}</div>`,
+};
+const HERO_SIZE = { food: { width: 920, height: 1150 }, service: { width: 1200, height: 900 }, portfolio: { width: 960, height: 1200 } };
 
 const ART = {
   // 餐飲：拱門招牌。
@@ -234,27 +332,26 @@ const ART = {
     }</span><span class="arch-initial">${first(content.name)}</span></span></div>`;
   },
   // 服務業：把服務項目直接列在第一個畫面。
-  service: (content) =>
-    content.items.list.length
-      ? `<div class="panel"><p class="panel-title">服務項目</p><ul>${content.items.list
-          .map((item) => `<li>${item.icon ? icon(item.icon) : ""}<span>${escape(item.name)}</span></li>`)
-          .join("")}</ul></div>`
-      : "",
+  service: panel,
   portfolio: (content) => `<div class="disc" aria-hidden="true"><span>${first(content.name)}</span></div>`,
 };
 
 // 回傳 <body> 內的 HTML。content 必須先經過 normalize()。
 export function siteBody(content, home) {
   const labels = LABELS[content.template];
-  const blocks = { features: features(content), items: items(content), story: story(content), contact: contact(content) };
+  const blocks = { features: features(content), items: items(content), gallery: gallery(content), story: story(content), contact: contact(content) };
   const order = Object.keys(labels).filter((id) => blocks[id]);
   const links = order.map((id) => [id, labels[id]]);
-  const buttons = ["items", "contact"].filter((id) => blocks[id]).map((id) => [id, BUTTONS[content.template][id]]);
+  // 個人作品有作品照片時，第一顆按鈕帶去作品。
+  const targets = content.template === "portfolio" && blocks.gallery ? ["gallery", "contact"] : ["items", "contact"];
+  const buttons = targets.filter((id) => blocks[id]).map((id) => [id, BUTTONS[content.template][id]]);
+  const shot = heroPhoto(content, HERO_SIZE[content.template]);
+  const art = shot ? HERO_PHOTO[content.template](shot, content) : ART[content.template](content);
 
   return `<div class="site t-${content.template} p-${content.palette}">
 ${header(content, links)}
 <main>
-${hero(content, ART[content.template](content), buttons)}
+${hero(content, art, buttons, shot)}
 ${order.map((id) => blocks[id]).join("\n")}
 </main>
 ${footer(content, links, home)}

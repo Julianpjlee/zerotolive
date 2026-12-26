@@ -1,9 +1,14 @@
-import { normalize } from "./content.js";
+import { generateWithAI } from "./ai.js";
+import { normalize, TEMPLATES } from "./content.js";
+import { STOCK } from "./stock.js";
 
 // 把客戶的一兩句話變成整個網站的內容。
 //
-// 現在只有「模擬」：依關鍵字挑一份事先寫好的範例，用來試畫面與流程，不是真的 AI。
-// 正式版會改成呼叫 AI，並要求它遵守 RULES；不管誰寫的，結果都會再經過 normalize()。
+// 兩條路：
+// - 有 Workers AI 的綁定（env.AI）：呼叫 AI（src/ai.js），要求它遵守 RULES，結果再經過「不相信模型」的檢查。
+//   AI 失敗或當天額度用完時，只用客戶自己寫的字（fallback()），不會改用範例。
+// - 沒有綁定（現在的狀態）：「模擬」，依關鍵字挑一份事先寫好的範例，用來試畫面與流程，不是真的 AI。
+// 不管誰寫的，結果都會再經過 normalize()。
 export const RULES = [
   "只根據客戶寫的內容發揮，不要編造電話、地址、營業時間、價格、評價、得獎、年資、客戶名單或任何數字。",
   "不要編造店家的規定、承諾或作業流程（例如不限時、賣完為止、事前報價、幾個步驟）。客戶沒說的做法就不要寫。",
@@ -141,8 +146,10 @@ const SAMPLES = [
 const cut = (value, max) => [...value].slice(0, max).join("");
 
 // 沒有對到任何範例時：只用客戶自己寫的字，不多寫任何東西。聯絡方式由 generate() 統一處理。
-function fallback(prompt) {
-  const name = cut(prompt.split(/[，,。.！!？?\s]/)[0], 16) || "我的網站";
+export const deriveName = (prompt) => cut(prompt.split(/[，,。.！!？?\s]/)[0], 16) || "我的網站";
+
+export function fallback(prompt) {
+  const name = deriveName(prompt);
   return {
     template: "service",
     name,
@@ -152,21 +159,48 @@ function fallback(prompt) {
   };
 }
 
-// 回傳 { content, simulated }。simulated 為 true 代表內容來自模擬，不是 AI 依客戶的話寫的。
-// contact、address、hours 是客戶自己填的（都可以沒有），原樣放進 info，不經過 AI，也絕不由 AI 產生。
+// 地址、時間在網站上的標籤跟著版型走。
 const PLACE_LABELS = {
   food: { address: "地址", hours: "營業時間" },
   service: { address: "服務地區", hours: "服務時間" },
   portfolio: { address: "所在地", hours: "方便聯絡的時間" },
 };
 
+// 預設的示意照片：餐飲與服務業放「<版型>-1」當主視覺、「<版型>-2」放在故事旁邊，清單裡有才放。
+// 個人作品不放（訪客會以為那是本人的作品）。照片永遠由這裡決定，AI 不能選。
+function defaultPhotos(template) {
+  if (template === "portfolio") return {};
+  const pick = (number) => {
+    const id = `${template}-${number}`;
+    return Object.hasOwn(STOCK, id) && STOCK[id].templates.includes(template) ? `stock:${id}` : "";
+  };
+  return { hero: pick(1), story: pick(2) };
+}
+
+// 回傳 { content, simulated, source }，AI 那條路另外有 reason（失敗時）與 ai（模型、用量，給評測看）。
+// - source："ai" 是 AI 依客戶的話寫的；"sample" 是模擬用的範例；"fallback" 是只用客戶自己寫的字。
+// - simulated：不是 AI 寫的都是 true。
+// - reason（只有 AI 失敗才有）："quota" 當天免費額度用完、"busy" 暫時沒有容量、"invalid" 模型兩次都沒給出能用的內容、"error" 其他錯誤。
+// contact、address、hours 是客戶自己填的（都可以沒有），原樣放進 info，不經過 AI，也絕不由 AI 產生。
 export async function generate(env, { prompt, contact = "", address = "", hours = "" }) {
-  const sample = SAMPLES.find(({ match }) => match.test(prompt));
-  const content = structuredClone(sample ? sample.content : fallback(prompt));
+  let content;
+  let source;
+  let extra = {};
+  if (env?.AI) {
+    const result = await generateWithAI(env, prompt);
+    content = result.content ?? fallback(prompt);
+    source = result.content ? "ai" : "fallback";
+    extra = { ...(result.content ? {} : { reason: result.reason }), ai: result.meta };
+  } else {
+    const sample = SAMPLES.find(({ match }) => match.test(prompt));
+    content = structuredClone(sample ? sample.content : fallback(prompt));
+    source = sample ? "sample" : "fallback";
+  }
   let info = [...(content.info ?? [])];
   let missing = [...(content.missing ?? [])];
-  // 客戶自己填了，就不再放範例裡寫的地區與時間，免得兩邊對不上。
-  const labels = PLACE_LABELS[content.template] ?? PLACE_LABELS.service;
+  const template = Object.hasOwn(TEMPLATES, content.template) ? content.template : "service";
+  // 客戶自己填了，就不再放範例（或 AI）寫的地區與時間，免得兩邊對不上。
+  const labels = PLACE_LABELS[template];
   if (address) {
     info = info.filter((row) => !/所在地|服務範圍|地區|地址/.test(row.label));
     info.push({ label: labels.address, value: address });
@@ -177,9 +211,12 @@ export async function generate(env, { prompt, contact = "", address = "", hours 
     info.push({ label: labels.hours, value: hours });
     missing = missing.filter((item) => !/時間/.test(item));
   }
+  // AI 自己寫的「缺聯絡方式」不留：有填就不缺，沒填就用下面固定的那一句提醒一次。
+  if (source === "ai") missing = missing.filter((item) => !/聯絡|電話/.test(item));
   if (contact) info.push({ label: "聯絡方式", value: contact });
   else missing.unshift("聯絡方式（電話、LINE 或 IG）");
-  return { content: normalize({ ...content, info, missing }), simulated: true };
+  const photos = defaultPhotos(template);
+  return { content: normalize({ ...content, info, missing, photos }), simulated: source !== "ai", source, ...extra };
 }
 
 export const samples = () => SAMPLES.map(({ content }) => normalize(content));

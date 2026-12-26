@@ -44,17 +44,22 @@ export async function ownsSite(env, slug, secret) {
   return Boolean(row?.claim_hash) && row.claim_hash === (await hash(secret));
 }
 
-// 讀出目前公開的內容。讀出來再整理一次，資料庫裡即使有舊格式或壞資料也不會直接上畫面。
-export async function liveSite(env, slug) {
+// 讀出目前公開的內容與它是第幾版。讀出來再整理一次，資料庫裡即使有舊格式或壞資料也不會直接上畫面。
+export async function liveRow(env, slug) {
   const row = await env.DB.prepare(
-    "SELECT v.content FROM sites s JOIN site_versions v ON v.slug = s.slug AND v.version = s.live_version WHERE s.slug = ?",
+    "SELECT s.live_version AS version, v.content FROM sites s JOIN site_versions v ON v.slug = s.slug AND v.version = s.live_version WHERE s.slug = ?",
   )
     .bind(slug)
     .first();
   if (!row) return null;
   try {
-    return normalize(JSON.parse(row.content));
+    const content = normalize(JSON.parse(row.content));
+    return content && { version: row.version, content };
   } catch {
     return null;
   }
+}
+
+export async function liveSite(env, slug) {
+  return (await liveRow(env, slug))?.content ?? null;
 }

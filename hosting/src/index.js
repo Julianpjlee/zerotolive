@@ -3,12 +3,24 @@ import { STYLE, STYLE_EXTRA, STYLE_TODO } from "./html.js";
 import { readCookie, readForm, redirect, sameOrigin } from "./http.js";
 import { CONTACT_MAX, EXTRA_MAX, PROMPT_MAX } from "./limits.js";
 import * as pages from "./pages.js";
+import { PHOTO_ERRORS, PHOTO_ID, photoCount, receivePhoto, servePhoto, UPLOAD_JS } from "./photos.js";
 import { SITE_CSS } from "./site-css.js";
 import { createSite, liveSite, ownsSite, SLUG } from "./sites.js";
 
 const css = (body) =>
   new Response(body, {
     headers: { "content-type": "text/css; charset=utf-8", "cache-control": "public, max-age=300", "x-content-type-options": "nosniff" },
+  });
+
+// 完成頁的小腳本。只有後台的網域送，客戶的網站拿不到。
+const script = (body) =>
+  new Response(body, {
+    headers: {
+      "content-type": "text/javascript; charset=utf-8",
+      "cache-control": "public, max-age=300",
+      "x-content-type-options": "nosniff",
+      "cross-origin-resource-policy": "same-origin",
+    },
   });
 
 async function create(request, env) {
@@ -51,14 +63,17 @@ export default {
     const { pathname } = url;
     const method = request.method === "HEAD" ? "GET" : request.method;
 
-    if (pathname === "/_z/style.css") return css(STYLE + STYLE_EXTRA + STYLE_TODO);
+    if (pathname === "/_z/style.css") return css(STYLE + STYLE_EXTRA + STYLE_TODO + pages.STYLE_PHOTO);
     if (pathname === "/_z/site.css") return css(SITE_CSS);
 
     if (host !== base) {
       // 只接受「名稱.BASE_DOMAIN」這一層，其餘一律當作找不到。客戶的網站只有讀取，沒有任何表單或登入。
       const slug = host.endsWith(`.${base}`) ? host.slice(0, -base.length - 1) : "";
-      if (!SLUG.test(slug) || (pathname !== "/" && pathname !== "/_z/icon.svg")) return pages.notFound();
+      // 照片的網址是 /_z/photo/<代號>，只在這個網站自己的照片裡找。
+      const photo = pathname.startsWith("/_z/photo/") ? pathname.slice(10) : "";
+      if (!SLUG.test(slug) || (pathname !== "/" && pathname !== "/_z/icon.svg" && !PHOTO_ID.test(photo))) return pages.notFound();
       if (method !== "GET") return new Response(null, { status: 405 });
+      if (photo) return (await servePhoto(request, env, slug, photo)) ?? pages.notFound();
       const content = await liveSite(env, slug);
       if (!content) return pages.notFound();
       return pathname === "/" ? pages.sitePage(content, home) : pages.siteIcon(content);
@@ -68,14 +83,26 @@ export default {
     if (method === "POST" && !sameOrigin(request, home)) return new Response(null, { status: 403 });
 
     if (pathname === "/") return method === "GET" ? pages.createPage() : create(request, env);
+    if (pathname === "/_z/upload.js" && method === "GET") return script(UPLOAD_JS);
 
-    const done = /^\/done\/([a-z0-9-]{1,40})$/.exec(pathname);
-    if (done && method === "GET") {
-      const content = await liveSite(env, done[1]);
+    const done = /^\/done\/([a-z0-9-]{1,40})(\/photo)?$/.exec(pathname);
+    if (done && (done[2] ? method === "POST" : method === "GET")) {
+      const slug = done[1];
+      const content = await liveSite(env, slug);
       if (!content) return pages.notFound();
-      // 「還沒提供的資料」只給建立這個網站的瀏覽器看；別人拿到完成頁的網址只看得到網站網址。
-      const owner = await ownsSite(env, done[1], readCookie(request, `__Host-claim-${done[1]}`));
-      return pages.donePage({ content, url: `${url.protocol}//${done[1]}.${base}/`, simulated: url.searchParams.has("demo"), owner });
+      // 「還沒提供的資料」與照片表單只給建立這個網站的瀏覽器；別人拿到完成頁的網址只看得到網站網址。
+      const owner = await ownsSite(env, slug, readCookie(request, `__Host-claim-${slug}`));
+      const view = { url: `${url.protocol}//${slug}.${base}/`, simulated: url.searchParams.has("demo"), owner, slug };
+      if (method === "GET") return pages.donePage({ ...view, content, photos: owner ? await photoCount(env, slug) : 0 });
+
+      // 上傳照片：不是建立者就不讀內容，直接拒絕。
+      const result = owner ? await receivePhoto(request, env, slug) : { error: "owner" };
+      // 「試用版」的說明跟著留在網址上。
+      if (!result.error) return redirect(`/done/${slug}${view.simulated ? "?demo=1" : ""}`);
+      const [status, error] = PHOTO_ERRORS[result.error] ?? PHOTO_ERRORS.form;
+      // 內容可能剛被別的上傳更新過，重新讀一次再畫出來。
+      const latest = (await liveSite(env, slug)) ?? content;
+      return pages.donePage({ ...view, content: latest, photos: owner ? await photoCount(env, slug) : 0, error, status });
     }
     return pages.notFound();
   },

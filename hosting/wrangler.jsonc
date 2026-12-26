@@ -4,6 +4,8 @@
   "main": "src/index.js",
   "compatibility_date": "2026-12-01",
   "observability": { "enabled": true },
+  // 內建示意照片等靜態檔案（public/_z/...）。符合的網址直接回檔案，其他才進 Worker。
+  "assets": { "directory": "./public" },
   "vars": {
     // 客戶網站的網址是「名稱.BASE_DOMAIN」。本機用 localhost，上線時換成正式網域。
     "BASE_DOMAIN": "localhost:8787"

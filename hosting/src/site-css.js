@@ -25,7 +25,7 @@ body{margin:0}
   font-family:var(--sans);color:var(--ink);background:var(--bg);line-height:1.8;font-size:1rem;-webkit-font-smoothing:antialiased;overflow-x:clip;display:flex;flex-direction:column;min-height:100vh}
 .site main{flex:1 0 auto;display:flex;flex-direction:column}
 .hero.solo{flex:1 0 auto;display:grid;align-items:center}
-:where(.site) :is(h1,h2,h3,p,ol,ul,dl,dd){margin:0;padding:0}
+:where(.site) :is(h1,h2,h3,p,ol,ul,dl,dd,figure){margin:0;padding:0}
 :where(.site) :is(ol,ul){list-style:none}
 :where(.site) a{color:inherit}
 :where(.site) p{text-wrap:pretty}
@@ -104,6 +104,31 @@ body{margin:0}
 .bottom nav a:hover{color:var(--on-brand)}
 .bottom .credit{margin-top:2.25rem;padding-top:1.5rem;border-top:1px solid var(--line);font-size:.8125rem;color:var(--muted)}
 
+/* 照片：外框決定長寬比，圖片絕對定位填滿，載入前後版面不會跳動。示意照片右下角固定有「示意圖」。 */
+.photo{position:relative;display:block;width:100%;overflow:hidden;background:var(--t1);border-radius:1rem;isolation:isolate}
+.photo img{position:absolute;inset:0;display:block;width:100%;height:100%;object-fit:cover;font-size:.75rem;color:var(--muted)}
+.stock-tag{position:absolute;right:.625rem;bottom:.625rem;z-index:1;padding:.125rem .5625rem;border-radius:999px;background:rgba(18,18,18,.66);color:#fff;font-family:var(--sans);font-size:.6875rem;font-weight:600;line-height:1.6;letter-spacing:.12em;white-space:nowrap}
+.hero-photo{position:relative;width:100%}
+.story.has-photo .wrap{grid-template-columns:minmax(0,.85fr) minmax(0,1.15fr)}
+.story-photo .photo{aspect-ratio:4/5}
+.story-main{display:flex;flex-direction:column;gap:1.75rem;min-width:0}
+.shot{aspect-ratio:3/2}
+.shot.blank{display:grid;place-items:center;width:100%;border-radius:1rem;background-color:var(--t1);color:var(--brand);font-weight:800;font-size:1.5rem}
+.row:nth-child(3n+2) .shot.blank{background-color:var(--t2)}
+.row:nth-child(3n) .shot.blank{background-color:var(--t3)}
+.shot.blank .icon{width:3rem;height:3rem}
+.item-list.has-photos .row{justify-items:stretch}
+.gallery{padding:var(--pad) 0}
+.shots{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1rem}
+.shots li{display:grid;min-width:0}
+.shots .photo{aspect-ratio:4/3}
+.shots.count-1{grid-template-columns:minmax(0,1fr)}
+.shots.count-1 .photo{aspect-ratio:16/9}
+.shots.count-2,.shots.count-4{grid-template-columns:repeat(2,minmax(0,1fr))}
+.shots.count-5{grid-template-columns:repeat(4,minmax(0,1fr))}
+.shots:is(.count-3,.count-5) li:first-child{grid-column:span 2;grid-row:span 2}
+.shots:is(.count-3,.count-5) li:first-child .photo{aspect-ratio:auto}
+
 /* 餐飲：拱門招牌、扇貝邊、粗線分欄、拱形品項、整條品牌色的故事 */
 .t-food .hero::after{content:"";position:absolute;left:0;right:0;bottom:0;height:1.5rem;background:radial-gradient(1.5rem 1.5rem at 50% 100%,var(--bg) 98%,transparent) 0 0/3rem 100%}
 .t-food .hero .wrap{padding-top:5rem;padding-bottom:7.5rem}
@@ -153,6 +178,20 @@ body{margin:0}
 .t-food .quote{display:block;min-height:0;padding:0;border-radius:0;background:none;overflow:visible}
 .t-food .quote p{font-size:clamp(2rem,5vw,3.5rem);line-height:1.5;letter-spacing:.08em}
 .t-food .prose{max-width:34rem;font-size:1.125rem;color:color-mix(in srgb,var(--on-brand) 82%,transparent)}
+.t-food .hero-photo{justify-self:center;max-width:23rem}
+.t-food .hero-photo .photo{aspect-ratio:4/5;border-radius:11.5rem 11.5rem 1.25rem 1.25rem;box-shadow:0 1.5rem 3rem -1.5rem color-mix(in srgb,var(--brand) 60%,transparent)}
+.t-food .hero-photo .sun{top:-2rem;right:-3.25rem;width:11rem;height:11rem}
+.t-food .hero-photo .sun::after{left:-19.5rem;bottom:-17.5rem;width:7rem;height:7rem}
+.tile.has-photo::before{content:none}
+.tile .photo{position:absolute;inset:0;border-radius:0;background:none}
+.t-food .item-list.has-photos .tile{max-width:17rem}
+.t-food .gallery{border-top:1px solid var(--line)}
+.t-food .gallery .heading{max-width:none;justify-items:center;text-align:center}
+.t-food .story.has-photo .wrap{display:grid;grid-template-columns:minmax(0,.8fr) minmax(0,1.2fr);gap:4.5rem;align-items:center;text-align:left}
+.t-food .story-photo .photo{border-radius:12rem 12rem 1.25rem 1.25rem;background:color-mix(in srgb,var(--on-brand) 14%,transparent)}
+.t-food .story-main{align-items:flex-start}
+.t-food .story.has-photo h2::after{margin-left:0}
+.t-food .story.has-photo .quote p{font-size:clamp(1.875rem,3.8vw,2.875rem)}
 .t-food .contact h2{font-size:clamp(2rem,4.4vw,3rem)}
 
 /* 服務業：黑體、第一個畫面就列出服務、圖示方格 */
@@ -189,6 +228,19 @@ body{margin:0}
 .t-service .number{font-size:1.125rem;font-weight:800}
 .t-service .quote{border-radius:1.25rem;background:linear-gradient(140deg,var(--brand),color-mix(in srgb,var(--brand) 68%,var(--accent)))}
 .t-service .quote p{font-weight:800;letter-spacing:.02em}
+.hero-media{display:grid;justify-self:end;width:100%;max-width:30rem}
+.hero-media .photo{aspect-ratio:4/3;border-radius:1.25rem}
+.hero-media .stock-tag{top:.625rem;bottom:auto}
+.hero-media .panel{position:relative;z-index:1;justify-self:stretch;width:auto;max-width:none;margin:-3rem 1.25rem 0;padding:1.125rem 1.5rem 1.25rem}
+.hero-media .panel-title{margin-bottom:.625rem}
+.hero-media .panel ul{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:1.5rem}
+.hero-media .panel li,.hero-media .panel li:last-child{padding:.625rem 0;font-size:.9375rem;gap:.625rem}
+.hero-media .panel .icon{width:1.375rem;height:1.375rem}
+.t-service .item-list.has-photos .row{padding:0;border-left:0}
+.t-service .gallery{border-top:1px solid var(--line)}
+.t-service .story-photo .photo{aspect-ratio:1;border-radius:1.25rem}
+.t-service .story.has-photo .quote{order:1;min-height:0;padding:.25rem 0 .25rem 1.25rem;border-radius:0;background:none;color:var(--ink);border-left:4px solid var(--accent)}
+.t-service .story.has-photo .quote p{font-size:1.375rem;line-height:1.6}
 .t-service .prose{font-size:1.125rem}
 .t-service .button,.t-service .tags li{border-radius:.5rem}
 
@@ -210,6 +262,25 @@ body{margin:0}
 .pattern-1{background-image:repeating-linear-gradient(135deg,transparent 0 .5rem,color-mix(in srgb,var(--accent) 45%,transparent) .5rem .5625rem)}
 .pattern-2{background-image:radial-gradient(circle,color-mix(in srgb,var(--ink) 45%,transparent) 0 .0625rem,transparent .09375rem);background-size:.5rem .5rem}
 .pattern-3{background-image:repeating-radial-gradient(circle at 50% 120%,transparent 0 .5rem,color-mix(in srgb,var(--ink) 35%,transparent) .5rem .5625rem)}
+.t-portfolio .hero.has-photo .wrap{grid-template-columns:minmax(0,1.25fr) minmax(0,.75fr);gap:4rem;padding-top:5.5rem;padding-bottom:6rem}
+.t-portfolio .hero.has-photo h1{font-size:clamp(2.5rem,6vw,4.75rem)}
+.t-portfolio .hero.has-photo .eyebrow{max-width:none}
+.t-portfolio .photo,.t-portfolio .shot.blank{border-radius:0}
+.t-portfolio .hero-photo{padding:0 1rem 1rem 0}
+.t-portfolio .hero-photo .photo{aspect-ratio:4/5;box-shadow:1rem 1rem 0 var(--accent)}
+.t-portfolio .gallery{border-top:1px solid var(--line);padding-bottom:calc(var(--pad) + .5rem)}
+.t-portfolio .gallery .heading{margin-bottom:2rem}
+.t-portfolio .gallery h2{font-family:var(--sans);font-size:.8125rem;font-weight:700;letter-spacing:.12em;color:var(--accent)}
+.t-portfolio .shots{gap:1.25rem}
+.t-portfolio .shots.count-2 .photo{aspect-ratio:4/5}
+.t-portfolio .shots.count-6 .photo{aspect-ratio:1}
+.t-portfolio .item-list.has-photos .row{padding-top:0;border-top:0;align-items:baseline;grid-template-columns:auto minmax(0,1fr);gap:1.25rem 1rem}
+.t-portfolio .has-photos .shot{grid-column:1/-1;aspect-ratio:4/3}
+.t-portfolio .has-photos .shot.blank{background-color:var(--band);color:var(--ink)}
+.t-portfolio .has-photos .number{font-size:1.5rem}
+.t-portfolio .has-photos .row-body{grid-column:2}
+.t-portfolio .story.has-photo .wrap{grid-template-columns:minmax(0,1.35fr) minmax(0,.65fr);gap:4.5rem}
+.t-portfolio .story-photo{order:1}
 .t-portfolio .story{background:var(--band)}
 .t-portfolio .story-text{max-width:48rem;gap:1.5rem}
 .t-portfolio .story h2{font-family:var(--sans);font-size:.8125rem;font-weight:700;letter-spacing:.12em;color:var(--accent)}
@@ -290,6 +361,43 @@ body{margin:0}
   .contact-box{grid-template-columns:minmax(0,1fr);gap:2rem}
   .info div{grid-template-columns:6.5rem minmax(0,1fr)}
   .info dd{font-size:1.0625rem}
+  .t-food .hero-photo{max-width:none}
+  .t-food .hero-photo .photo{aspect-ratio:5/4;border-radius:9rem 9rem 1rem 1rem;box-shadow:none}
+  .t-food .hero-photo .sun{top:-1.25rem;right:-1.5rem;width:5rem;height:5rem}
+  .t-food .hero-photo .sun::after{display:none}
+  .hero-media{justify-self:stretch;max-width:none}
+  .hero-media .panel{margin:-2rem .75rem 0;padding:1rem 1.125rem 1.125rem}
+  .t-portfolio .hero.has-photo .wrap{grid-template-columns:minmax(0,1fr);gap:2.5rem;padding-top:3.5rem;padding-bottom:3.5rem}
+  .t-portfolio .hero-photo{padding:0 .625rem .625rem 0}
+  .t-portfolio .hero-photo .photo{aspect-ratio:4/3;box-shadow:.625rem .625rem 0 var(--accent)}
+  .t-food .item-list.has-photos{grid-template-columns:repeat(2,minmax(0,1fr));gap:2rem 1rem;border-top:0}
+  .t-food .item-list.has-photos.count-1{grid-template-columns:minmax(0,1fr)}
+  .has-photos .card{grid-template-columns:minmax(0,1fr);justify-items:center;align-items:start;gap:.875rem;text-align:center;padding:0;border-bottom:0}
+  .has-photos .card:last-child:nth-child(odd){grid-column:1/-1}
+  .t-food .item-list.has-photos:not(.count-1) .card:last-child:nth-child(odd) .tile{max-width:min(15rem,calc(50% - .5rem))}
+  .t-food .item-list.has-photos .tile{width:100%;max-width:15rem;border-radius:999px 999px .75rem .75rem}
+  .has-photos .tile .initial{font-size:2.5rem}
+  .has-photos .card-body{justify-items:center}
+  .has-photos .card-body h3{font-size:1.25rem}
+  .has-photos .card-body .tags{justify-content:center}
+  .t-service .item-list.has-photos,.t-portfolio .item-list.has-photos{gap:2.25rem;border-top:0;border-bottom:0}
+  .t-service .item-list.has-photos .row{grid-template-columns:minmax(0,1fr);align-items:start;gap:1rem;padding:0;border-bottom:0}
+  .t-portfolio .item-list.has-photos .row{grid-template-columns:auto minmax(0,1fr);align-items:baseline;gap:1rem .75rem;padding:0}
+  .t-portfolio .has-photos .row-body{grid-column:2;grid-row:auto}
+  .t-portfolio .has-photos .number{font-size:1.25rem}
+  .shots,.shots.count-4,.shots.count-5,.t-portfolio .shots{grid-template-columns:repeat(2,minmax(0,1fr));gap:.5rem}
+  .shots .photo,.t-portfolio .shots.count-6 .photo{aspect-ratio:1}
+  .shots li:first-child:nth-last-child(odd){grid-column:1/-1;grid-row:auto}
+  .shots li:first-child:nth-last-child(odd) .photo,.shots:is(.count-3,.count-5) li:first-child .photo{aspect-ratio:3/2}
+  .t-portfolio .shots.count-2{grid-template-columns:minmax(0,1fr)}
+  .t-portfolio .shots.count-2 .photo{aspect-ratio:4/3}
+  .t-food .gallery .heading{justify-items:start;text-align:left}
+  .story.has-photo .wrap,.t-food .story.has-photo .wrap,.t-portfolio .story.has-photo .wrap{grid-template-columns:minmax(0,1fr);gap:2rem}
+  .story-photo .photo,.t-service .story-photo .photo{aspect-ratio:4/3}
+  .t-food .story-photo .photo{aspect-ratio:5/4;border-radius:9rem 9rem 1rem 1rem}
+  .t-portfolio .story-photo{order:0;max-width:16rem}
+  .t-portfolio .story-photo .photo{aspect-ratio:4/5}
+  .story-main{gap:1.5rem}
   .bottom{padding:2.5rem 0 1.75rem}
   .bottom .credit{margin-top:1.75rem}
 }

@@ -1,0 +1,4 @@
+# 內建示意照片：檔名固定，快取一個星期；不讓瀏覽器猜檔案類型。
+/_z/stock/*
+  Cache-Control: public, max-age=604800, stale-while-revalidate=86400
+  X-Content-Type-Options: nosniff

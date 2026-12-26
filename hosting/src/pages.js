@@ -1,6 +1,6 @@
 import { TEMPLATES } from "./content.js";
 import { escape, page } from "./html.js";
-import { CONTACT_MAX, EXTRA_MAX, PROMPT_MAX } from "./limits.js";
+import { CONTACT_MAX, EXTRA_MAX, GALLERY_MAX, PHOTO_MAX, PHOTOS_PER_SITE, PROMPT_MAX } from "./limits.js";
 import { THEME } from "./site-css.js";
 import { siteBody } from "./site-html.js";
 
@@ -34,17 +34,67 @@ ${error ? `<p class="error" role="alert">${escape(error)}</p>` : ""}
   });
 }
 
-// owner：這個瀏覽器是不是建立網站的那一個。不是的話只顯示網址，不顯示還沒提供的資料。
-export function donePage({ content, url, simulated, owner = false }) {
-  return page({
+// 完成頁多出來的樣式（照片表單）。和其他樣式一起放在 /_z/style.css。
+export const STYLE_PHOTO = `
+select,input[type=file]{width:100%;font:inherit;padding:.75rem .875rem;border:1px solid #d4d4d8;border-radius:.75rem;background:#fff}
+select:focus,input[type=file]:focus{outline:3px solid #a7f3d0;border-color:#047857}
+.todo form label:first-of-type{margin-top:1rem}
+.todo form button{margin-top:1.25rem}
+.todo form button:disabled{opacity:.6;cursor:progress}
+.todo .error{margin-top:1rem}
+`;
+
+const placed = (ref) => (ref.startsWith("upload:") ? "（已經有照片，會換成新的）" : "");
+
+// 「放上自己的照片」的表單，只給建立網站的那個瀏覽器。沒有腳本也能用（小的照片直接送出）；
+// 有腳本時 /_z/upload.js 會先把太大的照片縮小。品項的名稱是客戶的字，一樣經過 escape()。
+function photoForm({ slug, content, photos, simulated }) {
+  const left = Math.max(0, PHOTOS_PER_SITE - photos);
+  const options = [
+    `<option value="hero">封面照片${placed(content.photos.hero)}</option>`,
+    `<option value="story">關於區塊的照片${placed(content.photos.story)}</option>`,
+    `<option value="gallery"${content.photos.gallery.length >= GALLERY_MAX ? " disabled" : ""}>相簿（作品或店內照片）（${content.photos.gallery.length}／${GALLERY_MAX}）</option>`,
+    ...content.items.list.map((item, index) => `<option value="item-${index}">品項「${escape(item.name)}」的照片${placed(item.photo)}</option>`),
+  ].join("\n");
+  const size = `${Math.round(PHOTO_MAX / 100_000) / 10} MB`;
+  return `<div class="todo">
+<h2>放上自己的照片</h2>
+<p class="muted small">照片會馬上出現在網站上。這個網站還可以再放 ${left} 張（最多 ${PHOTOS_PER_SITE} 張，換掉的也算）。</p>
+${
+  left
+    ? `<form method="post" action="/done/${slug}/photo${simulated ? "?demo=1" : ""}" enctype="multipart/form-data" data-photo-form>
+<label for="slot">要放在哪裡？</label>
+<select id="slot" name="slot">
+${options}
+</select>
+<label for="photo">選一張照片</label>
+<input id="photo" name="photo" type="file" accept="image/jpeg,image/png,image/webp" required>
+<p class="muted small hint">可以用 JPEG、PNG 或 WebP，一張最大 ${size}。手機拍的照片通常比較大，我們會先在你的瀏覽器裡縮小再上傳；如果還是太大，請先自己縮小。照片裡的拍攝地點、手機型號等資訊，存檔前都會拿掉。請只放你自己拍的、或有權使用的照片。</p>
+<button type="submit">放上照片</button>
+</form>`
+    : ""
+}
+</div>`;
+}
+
+// owner：這個瀏覽器是不是建立網站的那一個。不是的話只顯示網址，不顯示還沒提供的資料，也沒有照片表單。
+// slug、photos（已經上傳幾張）：有給 slug 才顯示照片表單。error：上傳失敗時的說明。
+export function donePage({ content, url, simulated, owner = false, slug = "", photos = 0, error = "", status = 200 }) {
+  const upload = owner && Boolean(slug);
+  const response = page({
+    status,
     form: true,
     title: "網站上線了｜ZeroToLive",
+    // 只有照片表單需要這一支腳本（縮小太大的照片），而且只能是後台自己網域下的檔案。
+    head: upload ? `<script src="/_z/upload.js" defer></script>` : "",
     body: `<main>
 <h1>網站上線了</h1>
 ${simulated ? `<p class="note small">試用版：AI 還沒接上。現在網站上的店名和文案是事先寫好的範例，不是照你寫的話產生的。</p>` : ""}
 <p class="muted">「${escape(content.name)}」的網站做好了（${TEMPLATES[content.template].label}版型）。網址在下面，現在就能打開，也可以直接傳給別人。</p>
 <a class="address" href="${escape(url)}">${escape(url)}</a>
 <a class="button" href="${escape(url)}">打開我的網站</a>
+${error ? `<p class="error" role="alert">${escape(error)}</p>` : ""}
+${upload ? photoForm({ slug, content, photos, simulated }) : ""}
 ${
   owner && content.missing.length
     ? `<div class="todo">
@@ -57,6 +107,9 @@ ${
 }
 </main>`,
   });
+  // 這一頁（而且只有建立者看到的這一頁）多開放「自己網域下的腳本」，其他頁面與客戶的網站維持完全沒有腳本。
+  if (upload) response.headers.set("content-security-policy", `${response.headers.get("content-security-policy")}; script-src 'self'`);
+  return response;
 }
 
 export function sitePage(content, home) {

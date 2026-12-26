@@ -1,12 +1,11 @@
 import { BODY_MAX } from "./limits.js";
 
-// 只收一般表單。大小不能只看 Content-Length：分段上傳（chunked）沒有這個標頭，
-// 所以沒寫清楚長度的一律不收，讀的時候也自己數，超過就中斷，不會把整份內容收進記憶體。
-export async function readForm(request) {
-  if (!/^application\/x-www-form-urlencoded\b/i.test(request.headers.get("content-type") ?? "")) return null;
+// 把請求的內容讀成位元組，最多 max 個。大小不能只看 Content-Length：分段上傳（chunked）沒有這個標頭，
+// 所以沒寫清楚長度的一律不收（回傳 null）；讀的時候也自己數，超過上限就中斷，不會把整份內容收進記憶體。
+export async function readBytes(request, max) {
   const declared = request.headers.get("content-length") ?? "";
-  if (!/^\d{1,9}$/.test(declared) || Number(declared) > BODY_MAX) return null;
-  if (!request.body) return new URLSearchParams();
+  if (!/^\d{1,9}$/.test(declared) || Number(declared) > max) return null;
+  if (!request.body) return new Uint8Array(0);
 
   const reader = request.body.getReader();
   const chunks = [];
@@ -15,7 +14,7 @@ export async function readForm(request) {
     const { done, value } = await reader.read();
     if (done) break;
     size += value.byteLength;
-    if (size > BODY_MAX) {
+    if (size > max) {
       await reader.cancel().catch(() => {});
       return null;
     }
@@ -27,7 +26,14 @@ export async function readForm(request) {
     bytes.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  return new URLSearchParams(new TextDecoder().decode(bytes));
+  return bytes;
+}
+
+// 只收一般表單，長度要先講清楚（規則見 readBytes）。
+export async function readForm(request) {
+  if (!/^application\/x-www-form-urlencoded\b/i.test(request.headers.get("content-type") ?? "")) return null;
+  const bytes = await readBytes(request, BODY_MAX);
+  return bytes && new URLSearchParams(new TextDecoder().decode(bytes));
 }
 
 // 表單只接受從這個網站自己送出，沒辦法確認來源的一律拒絕：

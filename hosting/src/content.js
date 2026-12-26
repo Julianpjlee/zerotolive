@@ -1,4 +1,5 @@
 import { ICONS } from "./icons.js";
+import { STOCK } from "./stock.js";
 
 // 網站內容的格式。不管內容是 AI 寫的還是客戶改的，都先經過 normalize()：
 // 只留認得的欄位、限制長度與數量、版型與配色只能從清單裡選。版面永遠由我們決定。
@@ -39,6 +40,19 @@ const object = (value) => (value && typeof value === "object" && !Array.isArray(
 // 只能從清單裡選，而且一定要是字串：陣列、物件會被當成字串比對，不可以放行。
 const pick = (value, allowed, fallback) => (typeof value === "string" && allowed.includes(value) ? value : fallback);
 
+// 照片只能是「內建示意照片的代號」或「這個網站自己上傳的照片代號」，不接受網址。
+// - stock:<代號>：要在 STOCK 清單裡，而且那張照片可以用在這個版型。個人作品版型不放示意照片，
+//   免得訪客以為那是本人的作品。
+// - upload:<32 個十六進位字元>：客戶上傳的照片。讀取時只會在這個網站自己的照片裡找，寫別人的代號也拿不到。
+const UPLOAD = /^upload:[0-9a-f]{32}$/;
+function photo(value, template, { stock = true } = {}) {
+  if (typeof value !== "string") return "";
+  if (UPLOAD.test(value)) return value;
+  if (!stock || template === "portfolio" || !value.startsWith("stock:")) return "";
+  const id = value.slice(6);
+  return Object.hasOwn(STOCK, id) && STOCK[id].templates.includes(template) ? value : "";
+}
+
 // 回傳整理過的內容；缺少必要內容（名稱、主標題）時回傳 null。
 export function normalize(raw) {
   const input = object(raw);
@@ -49,6 +63,7 @@ export function normalize(raw) {
   const items = object(input.items);
   const story = object(input.story);
   const contact = object(input.contact);
+  const photos = object(input.photos);
 
   const content = {
     template,
@@ -77,6 +92,8 @@ export function normalize(raw) {
           note: text(object(item).note, 28),
           text: text(object(item).text, 80),
           tags: list(object(item).tags, 3, (tag) => text(tag, 8)),
+          // 個別品項的照片只能是客戶自己上傳的：示意照片放在品項上，會被當成實際商品。
+          photo: photo(object(item).photo, template, { stock: false }),
         };
         return entry.name ? entry : null;
       }),
@@ -93,6 +110,12 @@ export function normalize(raw) {
       return row.label && row.value ? row : null;
     }),
     contact: { title: text(contact.title, 28), text: text(contact.text, 80) },
+    // hero、story 可以是示意照片或客戶上傳的照片；gallery（作品、店內照片）只能是客戶上傳的。
+    photos: {
+      hero: photo(photos.hero, template),
+      story: photo(photos.story, template),
+      gallery: list(photos.gallery, 6, (item) => photo(item, template, { stock: false })),
+    },
     // 客戶還沒提供、建議補上的資料。只顯示在完成頁，不會出現在公開網站上。
     missing: list(input.missing, 6, (item) => text(item, 20)),
   };
