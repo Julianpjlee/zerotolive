@@ -1,13 +1,12 @@
 import {
-  ArrowRightIcon,
   CheckIcon,
   DatabaseIcon,
   LayoutDashboardIcon,
   MailIcon,
-  RocketIcon,
   UserRoundCheckIcon,
 } from "lucide-react";
 import { AdvancedBuilder } from "@/components/advanced-builder";
+import { DeployButton } from "@/components/deploy-button";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { officialLinks } from "@/lib/generate";
 import { DEPLOY_BUTTON, SITE } from "@/lib/stack-config";
@@ -29,22 +28,6 @@ const INCLUDED = [
   { icon: LayoutDashboardIcon, title: "好看的介面", text: "按鈕、表單、深淺色都準備好了。" },
 ];
 
-function DeployButton({ className = "" }) {
-  if (!LINKS.deploy) return null;
-  return (
-    <a
-      href={LINKS.deploy}
-      target="_blank"
-      rel="noopener noreferrer"
-      className={`inline-flex h-14 items-center justify-center gap-2 rounded-xl bg-brand px-8 text-lg font-semibold text-brand-foreground shadow-lg shadow-brand/25 outline-none transition hover:brightness-110 focus-visible:ring-[3px] focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background ${className}`}
-    >
-      <RocketIcon className="size-5" />
-      {DEPLOY_BUTTON.label}
-      <ArrowRightIcon className="size-5" />
-    </a>
-  );
-}
-
 export default function HomePage() {
   return (
     <div className="relative">
@@ -64,7 +47,7 @@ export default function HomePage() {
             <p className="mt-6 max-w-2xl text-lg text-muted-foreground text-balance sm:text-xl">
               會員登入、資料庫都先幫你準備好。上線後，再跟 AI 說你想做什麼。
             </p>
-            <DeployButton className="mt-10" />
+            <DeployButton href={LINKS.deploy} label={DEPLOY_BUTTON.label} className="mt-10" />
             <ul className="mt-6 flex flex-wrap justify-center gap-x-6 gap-y-2 text-sm text-muted-foreground">
               {PROMISES.map((promise) => (
                 <li key={promise} className="flex items-center gap-1.5">
@@ -110,7 +93,7 @@ export default function HomePage() {
           <section className="flex flex-col items-center rounded-3xl border bg-card/50 px-6 py-14 text-center">
             <h2 className="text-2xl font-semibold tracking-tight text-balance sm:text-3xl">現在就把網站架起來</h2>
             <p className="mt-3 text-muted-foreground text-balance">{DEPLOY_BUTTON.hint}</p>
-            <DeployButton className="mt-8" />
+            <DeployButton href={LINKS.deploy} label={DEPLOY_BUTTON.label} className="mt-8" />
           </section>
 
           <div className="mt-20 sm:mt-28">
