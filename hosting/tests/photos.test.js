@@ -917,8 +917,11 @@ function force(slug, content) {
 }
 const refs = (content) => [content.photos.hero, content.photos.story, ...content.photos.gallery, ...content.items.list.map((item) => item.photo)].filter(Boolean);
 const uploads = (content) => refs(content).filter((ref) => ref.startsWith("upload:")).map((ref) => ref.slice(7));
-// 資料庫裡的照片剛好就是公開那一版用到的：沒有多的（被換掉的已經刪掉），也沒有少的。
-const tidy = (now) => assert.deepEqual(now.photos.map((photo) => photo.id).sort(), uploads(now.content).sort());
+// 資料庫裡的照片剛好就是留著的那幾版（公開的那一版與上一版，最多兩版）用到的：沒有多的，也沒有少的。
+const tidy = (now) => {
+  assert.ok(now.versions.length <= 2, `留了 ${now.versions.length} 版`);
+  assert.deepEqual(now.photos.map((photo) => photo.id).sort(), [...new Set(now.versions.flatMap((row) => uploads(row.content)))].sort());
+};
 const ownerPage = async (site, query = "") => (await send(BASE, `/done/${site.slug}${query}`, { headers: { cookie: site.cookie } })).text;
 // 拿掉一張照片（一般表單）。
 function remove(site, slot, { was, from = SAME, cookie = site.cookie, fields, type = "application/x-www-form-urlencoded", query = "" } = {}) {
@@ -969,7 +972,7 @@ describe("上傳照片（本機 Workers 與 D1）", () => {
       const items = state(site.slug).content.items.list;
       assert.ok(items.length >= 2);
       assert.deepEqual(options.slice(3), items.map((item, index) => [`item-${index}`, `品項「${item.name}」的照片`]));
-      for (const part of ["最大 1.5 MB", "存檔前會移除拍攝地點、裝置等隱藏資訊。", "最多 12 張、合計 6 MB", "現在用了 0 MB", "還可以再放 12 張", "換掉或拿掉的不算"]) assert.ok(owner.text.includes(part), part);
+      for (const part of ["最大 1.5 MB", "存檔前會移除拍攝地點、裝置等隱藏資訊。", "最多留 12 張、合計 6 MB", "現在留著 0 張、0 MB", "還可以再放 12 張", "剛換掉或拿掉的照片會先留著、也算在裡面"]) assert.ok(owner.text.includes(part), part);
       // 說的是實際做到的事：不說「全部」「所有」附加資料都拿掉。
       assert.doesNotMatch(owner.text, /都會拿掉|所有(?:的)?(?:附加|隱藏)?資[料訊]/);
     });
@@ -1046,14 +1049,14 @@ describe("上傳照片（本機 Workers 與 D1）", () => {
       }
     });
 
-    it("每上傳一張就多一版，公開的指到最新那一版；舊的版本都留著、內容沒有被改", () => {
+    it("每上傳一張就多一版，公開的指到最新那一版；只留公開的那一版與上一版，上一版的內容沒有被改", () => {
       steps.forEach((step, index) => {
         assert.equal(step.live, index + 1);
-        assert.deepEqual(step.versions.map((row) => row.version), Array.from({ length: index + 1 }, (_, at) => at + 1));
-        // 第 8 張換掉了封面：被換掉的那一張當下就刪除，所以還是 7 張。
-        assert.equal(step.photos.length, Math.min(index, 7));
+        assert.deepEqual(step.versions.map((row) => row.version), index ? [index, index + 1] : [1]);
+        // 第 8 張換掉了封面：被換掉的那一張還在上一版裡，所以留著，一共 8 張。
+        assert.equal(step.photos.length, index);
         tidy(step);
-        if (index) assert.deepEqual(step.versions.slice(0, index).map((row) => row.raw), steps[index - 1].versions.map((row) => row.raw));
+        if (index) assert.equal(step.versions[0].raw, steps[index - 1].versions.at(-1).raw);
       });
     });
 
@@ -1065,11 +1068,11 @@ describe("上傳照片（本機 Workers 與 D1）", () => {
       const first = steps[0].content;
       assert.deepEqual(first.photos.gallery, []);
       const last = steps.at(-1).content;
-      // 封面被第 8 張換掉。第 2 版的內容還寫著第 1 張的代號，但那張照片已經不在資料庫裡了。
+      // 封面被第 8 張換掉。上一版的內容還寫著第 1 張的代號，那張照片也還留著（回到上一版用得到）。
       assert.equal(last.photos.hero, ref(7));
       assert.equal(steps[1].content.photos.hero, ref(0));
-      assert.equal(steps.at(-1).versions[1].content.photos.hero, ref(0));
-      assert.ok(!steps.at(-1).photos.some((photo) => photo.id === ids[0]));
+      assert.equal(steps.at(-1).versions[0].content.photos.hero, ref(0));
+      assert.ok(steps.at(-1).photos.some((photo) => photo.id === ids[0]));
       assert.equal(last.photos.story, ref(1));
       assert.deepEqual(last.photos.gallery, [ref(2), ref(3), ref(6)]);
       assert.equal(last.items.list[0].photo, ref(4));
@@ -1124,9 +1127,9 @@ describe("上傳照片（本機 Workers 與 D1）", () => {
       assert.deepEqual([head.status, head.bytes.length], [200, 0]);
     });
 
-    it("被換掉的照片馬上拿不到：資料庫裡刪掉了，網址是 404", async () => {
+    it("被換掉的照片馬上拿不到：檔案還留給上一版，但公開的網址是 404", async () => {
       const old = steps[1].id;
-      assert.equal(query(`SELECT COUNT(*) AS count FROM photos WHERE id = ${quote(old)}`)[0].count, 0);
+      assert.equal(query(`SELECT COUNT(*) AS count FROM photos WHERE id = ${quote(old)}`)[0].count, 1);
       for (const path of [`/_z/photo/${old}`, `/_z/photo/${old}?x=1`]) {
         const response = await send(site.host, path);
         assert.equal(response.status, 404, path);
@@ -1161,9 +1164,10 @@ describe("上傳照片（本機 Workers 與 D1）", () => {
       const page = (await send(BASE, `/done/${site.slug}`, { headers: { cookie: site.cookie } })).text;
       assert.ok(page.includes('<option value="hero">封面照片（已經有照片，會換成新的）</option>'));
       assert.ok(page.includes("相簿（作品或店內照片）（3／6）"));
-      assert.ok(page.includes("還可以再放 5 張"));
+      // 留著的 8 張都算（包含剛被換掉、還在上一版裡的那一張）。
+      assert.ok(page.includes("還可以再放 4 張"));
       const used = steps.at(-1).photos.reduce((sum, photo) => sum + photo.size, 0);
-      assert.ok(page.includes(`現在用了 ${Math.round(used / 100_000) / 10} MB`));
+      assert.ok(page.includes(`現在留著 8 張、${Math.round(used / 100_000) / 10} MB`));
     });
 
     it("試用版的說明（?demo=1）在上傳前後都留著", async () => {
@@ -1335,39 +1339,39 @@ describe("上傳照片（本機 Workers 與 D1）", () => {
     }
     const SLOTS = ["hero", "story", ...Array.from({ length: 6 }, () => "gallery"), ...Array.from({ length: 6 }, (_, index) => `item-${index}`)];
 
-    it("相簿最多 6 張；一個網站最多 12 張：第 13 張不收，換掉現有的可以", async () => {
+    it("相簿最多 6 張；一個網站最多留 12 張：第 13 張不收（上一版用到的也算），拿掉一張才放得進去", async () => {
       const site = await roomy();
       for (let index = 0; index < GALLERY_MAX; index += 1) assert.equal((await upload(site, "gallery", "edge200.jpg")).status, 303);
       rejected(await upload(site, "gallery", "edge200.jpg"), "gallery");
       assert.equal(state(site.slug).photos.length, 6);
       for (const slot of ["hero", "story", "item-0", "item-1", "item-2", "item-3"]) assert.equal((await upload(site, slot, "edge200.jpg")).status, 303, slot);
       const full = state(site.slug);
-      assert.deepEqual([full.photos.length, full.live, full.versions.length], [12, 13, 13]);
+      assert.deepEqual([full.photos.length, full.live, full.versions.length], [12, 13, 2]);
       tidy(full);
-      // 還有空的位置（品項 4、5），但張數滿了。
-      for (const slot of ["item-4", "item-5"]) rejected(await upload(site, slot, "edge200.jpg"), "full");
+      // 還有空的位置（品項 4、5），但張數滿了。直接換掉現有的也不行：被換掉的那一張還要留給上一版，會變成 13 張。
+      for (const slot of ["item-4", "item-5", "hero", "item-0"]) rejected(await upload(site, slot, "edge200.jpg"), "full");
       const still = state(site.slug);
-      assert.deepEqual([still.photos.length, still.live, still.versions.length], [12, 13, 13]);
+      assert.deepEqual([still.photos.length, still.live, still.versions.length], [12, 13, 2]);
       assert.deepEqual(still.photos, full.photos);
-      // 滿了之後表單還在：可以換掉現有的照片，換掉的不算。
+      // 滿了之後表單還在，數字老實寫。
       const page = await ownerPage(site);
       assert.ok(page.includes("還可以再放 0 張"));
+      assert.ok(page.includes("現在留著 12 張"));
       assert.ok(page.includes("data-photo-form"));
-      for (const slot of ["hero", "item-0", "hero"]) assert.equal((await upload(site, slot, "edge200.jpg")).status, 303, slot);
-      const swapped = state(site.slug);
-      assert.deepEqual([swapped.photos.length, swapped.versions.length], [12, 16]);
-      tidy(swapped);
-      // 拿掉一張就能再放一張到別的位置。
+      // 拿掉一張：檔案還留著（上一版用得到），所以還是 12 張；但再來的那一次發布會把它擠掉，所以放得進一張新的。
       assert.equal((await remove(site, "gallery-0")).status, 303);
-      assert.equal(state(site.slug).photos.length, 11);
+      assert.equal(state(site.slug).photos.length, 12);
       assert.equal((await upload(site, "item-4", "edge200.jpg")).status, 303);
+      const swapped = state(site.slug);
+      assert.deepEqual([swapped.photos.length, swapped.versions.length, uploads(swapped.content).length], [12, 2, 12]);
+      tidy(swapped);
       rejected(await upload(site, "item-5", "edge200.jpg"), "full");
       // 別的網站不受影響。
       const other = await create();
       assert.equal((await upload(other, "hero", "edge200.jpg")).status, 303);
     });
 
-    it("一個網站的照片合計最多 6 MB：超過的不收，換掉或拿掉之後空間就回來", async () => {
+    it("一個網站的照片合計最多 6 MB（上一版用到的也算）：超過的不收，拿掉之後空間就回來", async () => {
       const site = await create();
       const each = inspect(file("near.jpg")).bytes.length;
       const fit = Math.floor(PHOTOS_SITE_BYTES / each);
@@ -1375,41 +1379,42 @@ describe("上傳照片（本機 Workers 與 D1）", () => {
       for (const slot of ["hero", "story", "gallery", "gallery"]) assert.equal((await upload(site, slot, "near.jpg")).status, 303, slot);
       const before = state(site.slug);
       assert.equal(before.photos.reduce((sum, photo) => sum + photo.size, 0), each * 4);
-      // 第 5 張大的放不下（不管放哪個位置），說明寫得出原因。
-      for (const slot of ["gallery", "item-0"]) {
+      // 第 5 張大的放不下（不管放哪個位置，換掉現有的也一樣：被換掉的那一張還留著），說明寫得出原因。
+      for (const slot of ["gallery", "item-0", "hero"]) {
         const response = await upload(site, slot, "near.jpg");
         rejected(response, "heavy");
         assert.equal(response.status, 409);
         assert.match(alert(response), /加起來最多 6 MB/);
       }
       assert.deepEqual(state(site.slug).photos, before.photos);
-      // 小的還放得下；大的換掉大的也可以（被換掉的那一張不算）。
+      // 小的還放得下。
       assert.equal((await upload(site, "item-0", "edge200.jpg")).status, 303);
-      assert.equal((await upload(site, "hero", "near.jpg")).status, 303);
-      const swapped = state(site.slug);
-      tidy(swapped);
-      assert.ok(swapped.photos.reduce((sum, photo) => sum + photo.size, 0) <= PHOTOS_SITE_BYTES);
-      const used = swapped.photos.reduce((sum, photo) => sum + photo.size, 0);
-      assert.ok((await ownerPage(site)).includes(`還可以再放 7 張（最多 12 張、合計 6 MB，現在用了 ${Math.round(used / 100_000) / 10} MB；`));
+      const added = state(site.slug);
+      tidy(added);
+      const used = added.photos.reduce((sum, photo) => sum + photo.size, 0);
+      assert.ok(used <= PHOTOS_SITE_BYTES);
+      assert.ok((await ownerPage(site)).includes(`還可以再放 7 張（最多留 12 張、合計 6 MB，現在留著 5 張、${Math.round(used / 100_000) / 10} MB）`));
       // 拿掉一張大的，就能再放一張大的。
       rejected(await upload(site, "gallery", "near.jpg"), "heavy");
       assert.equal((await remove(site, "story")).status, 303);
       assert.equal((await upload(site, "gallery", "near.jpg")).status, 303);
+      const swapped = state(site.slug);
+      tidy(swapped);
+      assert.ok(swapped.photos.reduce((sum, photo) => sum + photo.size, 0) <= PHOTOS_SITE_BYTES);
       // 別的網站不受影響。
       const other = await create();
       assert.equal((await upload(other, "hero", "near.jpg")).status, 303);
     });
 
-    it("同時送很多張：換同一個位置的只留最後公開的那一張，沒有孤兒；成功幾張就多幾版", async () => {
+    it("同時送很多張：留著的只有公開的那一版與上一版用到的，沒有孤兒；成功幾張版號就加幾", async () => {
       const site = await create();
       const responses = await Promise.all(Array.from({ length: 20 }, (_, index) => upload(site, ["hero", "story", "item-0"][index % 3], "edge200.jpg")));
       const ok = responses.filter((response) => response.status === 303).length;
       for (const response of responses) assert.ok([303, 503].includes(response.status), String(response.status));
       const now = state(site.slug);
       assert.ok(ok >= 1, `成功 ${ok} 張`);
-      assert.equal(now.versions.length, ok + 1);
       assert.equal(now.live, ok + 1);
-      assert.ok(now.photos.length >= 1 && now.photos.length <= 3);
+      assert.ok(now.photos.length >= 1 && now.photos.length <= 4);
       tidy(now);
       // 公開的那一版每一張都拿得到。
       for (const id of uploads(now.content)) assert.equal((await send(site.host, `/_z/photo/${id}`)).status, 200);
@@ -1425,6 +1430,7 @@ describe("上傳照片（本機 Workers 與 D1）", () => {
       // 補到滿，再一起送：還是 12 張。
       for (const slot of SLOTS) await upload(many, slot, "edge200.jpg");
       assert.equal(state(many.slug).photos.length, PHOTOS_PER_SITE);
+      assert.equal(uploads(state(many.slug).content).length, PHOTOS_PER_SITE);
       await Promise.all(SLOTS.map((slot) => upload(many, slot, "edge200.jpg")));
       const capped = state(many.slug);
       assert.equal(capped.photos.length, PHOTOS_PER_SITE);
@@ -1516,7 +1522,7 @@ describe("上傳照片（本機 Workers 與 D1）", () => {
       }
     });
 
-    it("拿掉上傳的照片：多一版、位置清空、檔案從資料庫刪除、網址馬上 404；舊的版本留著", async () => {
+    it("拿掉上傳的照片：多一版、位置清空、網址馬上 404；檔案留給上一版，再下一次發布才刪", async () => {
       const site = await create();
       for (const slot of ["hero", "gallery", "gallery", "gallery", "item-0"]) assert.equal((await upload(site, slot, "gps.jpg")).status, 303);
       const before = state(site.slug);
@@ -1527,15 +1533,15 @@ describe("上傳照片（本機 Workers 與 D1）", () => {
       const response = await remove(site, "hero", { was: `upload:${hero}` });
       assert.deepEqual([response.status, response.headers.location, response.headers["cache-control"], response.headers["set-cookie"]], [303, `/done/${site.slug}`, "no-store", undefined]);
       const after = state(site.slug);
-      assert.deepEqual([after.live, after.versions.length, after.photos.length], [before.live + 1, before.versions.length + 1, before.photos.length - 1]);
+      assert.deepEqual([after.live, after.versions.length, after.photos.length], [before.live + 1, 2, before.photos.length]);
       assert.equal(after.content.photos.hero, "");
       assert.deepEqual({ ...after.content, photos: null }, { ...before.content, photos: null });
       assert.deepEqual(normalize(after.content), after.content);
       tidy(after);
-      // 舊的版本一個字都沒變（還寫著那張照片的代號），但照片本身已經刪除，拿不到了。
-      assert.deepEqual(after.versions.slice(0, -1).map((row) => row.raw), before.versions.map((row) => row.raw));
-      assert.equal(after.versions.at(-2).content.photos.hero, `upload:${hero}`);
-      assert.equal(query(`SELECT COUNT(*) AS count FROM photos WHERE id = ${quote(hero)}`)[0].count, 0);
+      // 上一版一個字都沒變（還寫著那張照片的代號），檔案也還留著；但公開的網址已經拿不到了。
+      assert.equal(after.versions[0].raw, before.versions.at(-1).raw);
+      assert.equal(after.versions[0].content.photos.hero, `upload:${hero}`);
+      assert.equal(query(`SELECT COUNT(*) AS count FROM photos WHERE id = ${quote(hero)}`)[0].count, 1);
       assert.equal((await send(site.host, `/_z/photo/${hero}`)).status, 404);
       // 網站上那個位置回到沒有照片的樣子，其他照片還在。
       const html = (await send(site.host)).text;
@@ -1551,6 +1557,8 @@ describe("上傳照片（本機 Workers 與 D1）", () => {
       assert.deepEqual(state(site.slug).content.photos.gallery, [first, third]);
       assert.equal((await send(site.host, `/_z/photo/${second.slice(7)}`)).status, 404);
       assert.equal((await send(site.host, `/_z/photo/${third.slice(7)}`)).status, 200);
+      // 這一次發布把更早的那一版擠掉了：最先拿掉的封面，檔案這時候才真的刪除。
+      assert.equal(query(`SELECT COUNT(*) AS count FROM photos WHERE id = ${quote(hero)}`)[0].count, 0);
       // 在舊的分頁再按一次同一顆（位置現在放的是另一張）：不會拿錯。
       const stale = await remove(site, "gallery-1", { was: second });
       rejected(stale, "remove");
@@ -1559,11 +1567,13 @@ describe("上傳照片（本機 Workers 與 D1）", () => {
       assert.equal((await remove(site, "gallery-1")).status, 303);
       assert.equal((await remove(site, "item-0")).status, 303);
       const last = state(site.slug);
-      assert.deepEqual([last.content.photos.gallery, last.content.items.list[0].photo, last.photos.length], [[first], "", 1]);
+      assert.deepEqual([last.content.photos.gallery, last.content.items.list[0].photo, last.photos.length], [[first], "", 2]);
       tidy(last);
       // 試用版的說明跟著留在網址上。
       assert.equal((await remove(site, "gallery-0", { query: "?demo=1" })).headers.location, `/done/${site.slug}?demo=1`);
-      assert.equal(state(site.slug).photos.length, 0);
+      const end = state(site.slug);
+      assert.deepEqual([uploads(end.content).length, end.photos.length], [0, 1]);
+      tidy(end);
     });
 
     it("示意照片也可以拿掉，拿掉之後不會再自己放回來", async () => {
@@ -1585,12 +1595,12 @@ describe("上傳照片（本機 Workers 與 D1）", () => {
       assert.equal((await remove(site, "gallery-0")).status, 303);
       const now = state(site.slug);
       assert.deepEqual(now.content.photos, { hero: "", story: "", gallery: [] });
-      assert.deepEqual([now.live, now.versions.length, now.photos.length], [5, 5, 0]);
+      assert.deepEqual([now.live, now.versions.length, now.photos.length], [5, 2, 1]);
       const html = (await send(site.host)).text;
       assert.doesNotMatch(html, /\/_z\/stock\/|\/_z\/photo\/|示意圖/);
       // 已經沒有照片的位置：再拿一次是 400，不會多一版。
       rejected(await remove(site, "hero"), "remove");
-      assert.equal(state(site.slug).versions.length, 5);
+      assert.equal(state(site.slug).live, 5);
       assert.doesNotMatch(await ownerPage(site), /現在放著的照片/);
     });
 
@@ -1601,13 +1611,13 @@ describe("上傳照片（本機 Workers 與 D1）", () => {
       const id = content.photos.hero.slice(7);
       assert.equal((await send(site.host, `/_z/photo/${id}`)).status, 200);
       // 把公開的版本指回第 1 版（還沒有這張照片的那一版）：檔案還在資料庫裡，但網址是 404。
-      query(`UPDATE sites SET live_version = 1 WHERE slug = ${quote(site.slug)}`);
+      query(`UPDATE sites SET live_version = 1, prev_version = ${live} WHERE slug = ${quote(site.slug)}`);
       assert.equal(query(`SELECT COUNT(*) AS count FROM photos WHERE id = ${quote(id)}`)[0].count, 1);
       assert.equal((await send(site.host, `/_z/photo/${id}`)).status, 404);
       assert.ok(!(await send(site.host)).text.includes(id));
-      // 完成頁的張數也只算公開那一版用到的。
-      assert.ok((await ownerPage(site)).includes("還可以再放 12 張"));
-      query(`UPDATE sites SET live_version = ${live} WHERE slug = ${quote(site.slug)}`);
+      // 完成頁的張數算的是留著的檔案，所以這一張還算。
+      assert.ok((await ownerPage(site)).includes("還可以再放 11 張"));
+      query(`UPDATE sites SET live_version = ${live}, prev_version = 1 WHERE slug = ${quote(site.slug)}`);
       assert.equal((await send(site.host, `/_z/photo/${id}`)).status, 200);
       // 內容裡只是「寫著」那串代號的文字不算：要放在照片的位置上才算。
       force(site.slug, normalize({ ...content, photos: { ...content.photos, hero: "" }, tagline: `upload:${id}`, story: { ...content.story, text: `upload:${id}` } }));
@@ -1680,7 +1690,7 @@ describe("上傳照片（本機 Workers 與 D1）", () => {
       for (const response of responses) assert.ok([303, 400, 503].includes(response.status), String(response.status));
       const after = state(site.slug);
       assert.deepEqual(after.content.photos.gallery, before.content.photos.gallery.filter((ref) => ref !== was));
-      assert.deepEqual([after.versions.length, after.photos.length], [before.versions.length + 1, 3]);
+      assert.deepEqual([after.live, after.versions.length, after.photos.length], [before.live + 1, 2, 4]);
       tidy(after);
     });
   });

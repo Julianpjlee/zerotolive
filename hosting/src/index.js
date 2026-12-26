@@ -1,3 +1,7 @@
+import { readState } from "./drafts.js";
+import { WORDS } from "./edit.js";
+import { STYLE_EDIT } from "./edit-pages.js";
+import { EDIT_PATH, handleEdit, showPreview } from "./edit-routes.js";
 import { generate } from "./generate.js";
 import { STYLE, STYLE_EXTRA, STYLE_TODO } from "./html.js";
 import { readCookie, readForm, redirect, sameOrigin } from "./http.js";
@@ -6,6 +10,8 @@ import * as pages from "./pages.js";
 import { PHOTO_ERRORS, PHOTO_ID, photoUsage, receivePhoto, receiveRemoval, servePhoto, UPLOAD_JS } from "./photos.js";
 import { SITE_CSS } from "./site-css.js";
 import { createSite, liveSite, ownsSite, SLUG } from "./sites.js";
+
+const PREVIEW_PATH = /^\/_z\/preview\/([0-9a-f]{64})(?:\/photo\/([0-9a-f]{32}))?$/;
 
 const css = (body) =>
   new Response(body, {
@@ -63,7 +69,7 @@ export default {
     const { pathname } = url;
     const method = request.method === "HEAD" ? "GET" : request.method;
 
-    if (pathname === "/_z/style.css") return css(STYLE + STYLE_EXTRA + STYLE_TODO + pages.STYLE_PHOTO);
+    if (pathname === "/_z/style.css") return css(STYLE + STYLE_EXTRA + STYLE_TODO + pages.STYLE_PHOTO + STYLE_EDIT);
     if (pathname === "/_z/site.css") return css(SITE_CSS);
 
     if (host !== base) {
@@ -71,8 +77,11 @@ export default {
       const slug = host.endsWith(`.${base}`) ? host.slice(0, -base.length - 1) : "";
       // 照片的網址是 /_z/photo/<代號>，只在這個網站自己的照片裡找。
       const photo = pathname.startsWith("/_z/photo/") ? pathname.slice(10) : "";
-      if (!SLUG.test(slug) || (pathname !== "/" && pathname !== "/_z/icon.svg" && !PHOTO_ID.test(photo))) return pages.notFound();
+      // 草稿的預覽：網址上帶一把猜不到的鑰匙（見 src/drafts.js 的 previewToken()）。
+      const preview = PREVIEW_PATH.exec(pathname);
+      if (!SLUG.test(slug) || (pathname !== "/" && pathname !== "/_z/icon.svg" && !PHOTO_ID.test(photo) && !preview)) return pages.notFound();
       if (method !== "GET") return new Response(null, { status: 405 });
+      if (preview) return (await showPreview(env, slug, preview[1], preview[2], home)) ?? pages.notFound();
       if (photo) return (await servePhoto(env, slug, photo)) ?? pages.notFound();
       const content = await liveSite(env, slug);
       if (!content) return pages.notFound();
@@ -86,24 +95,33 @@ export default {
     if (pathname === "/_z/upload.js" && method === "GET") return script(UPLOAD_JS);
 
     const done = /^\/done\/([a-z0-9-]{1,40})(\/photo(\/remove)?)?$/.exec(pathname);
-    if (done && (done[2] ? method === "POST" : method === "GET")) {
-      const slug = done[1];
-      const content = await liveSite(env, slug);
-      if (!content) return pages.notFound();
-      // 「還沒提供的資料」與照片表單只給建立這個網站的瀏覽器；別人拿到完成頁的網址只看得到網站網址。
+    const edit = done ? null : EDIT_PATH.exec(pathname);
+    if ((done && (done[2] ? method === "POST" : method === "GET")) || edit) {
+      const slug = (done ?? edit)[1];
+      // 「還沒提供的資料」、修改與照片的表單只給建立這個網站的瀏覽器；別人拿到完成頁的網址只看得到網站網址。
       const owner = await ownsSite(env, slug, readCookie(request, `__Host-claim-${slug}`));
-      // 標題下面那句說明是哪一種，跟著留在網址上。只認固定的幾個代號（pages.readNote），網址上的字不會被放進頁面。
+      // 標題下面那句說明是哪一種，跟著留在網址上。只認固定的幾個代號（pages.readNote、pages.readDid），網址上的字不會被放進頁面。
       const note = pages.readNote(url.searchParams.get("demo"));
       const view = { url: `${url.protocol}//${slug}.${base}/`, note, owner, slug };
-      const show = async (latest, extra = {}) => pages.donePage({ ...view, content: latest, usage: owner ? await photoUsage(env, slug, latest) : undefined, ...extra });
-      if (method === "GET") return show(content);
+      // 完成頁。建立者多看到：修改（草稿、上一版）與照片；每次都重新讀，畫出來的一定是最新的。
+      const show = async (extra = {}) => {
+        const state = await readState(env, slug);
+        if (!state) return pages.notFound();
+        const { live, prev, draft } = state;
+        const versions = owner
+          ? { live: live.version, prev: prev && { version: prev.version, at: prev.at }, draft: draft && { at: draft.at }, items: WORDS[live.content.template].items }
+          : null;
+        return pages.donePage({ ...view, content: live.content, versions, usage: owner ? await photoUsage(env, slug) : undefined, ...extra });
+      };
+      if (edit) return handleEdit(request, env, { slug, action: edit[2], method, url, base, showDone: show });
+      if (method === "GET") return show({ did: pages.readDid(url.searchParams.get("did")) });
+      if (!(await liveSite(env, slug))) return pages.notFound();
 
       // 上傳或拿掉照片：不是建立者就不讀內容，直接拒絕。
       const result = !owner ? { error: "owner" } : done[3] ? await receiveRemoval(request, env, slug) : await receivePhoto(request, env, slug);
       if (!result.error) return redirect(`/done/${slug}${pages.noteQuery(note)}`);
       const [status, error] = PHOTO_ERRORS[result.error] ?? PHOTO_ERRORS.form;
-      // 內容可能剛被別的請求更新過，重新讀一次再畫出來。
-      return show((await liveSite(env, slug)) ?? content, { error, status });
+      return show({ error, status });
     }
     return pages.notFound();
   },

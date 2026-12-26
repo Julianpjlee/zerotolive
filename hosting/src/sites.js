@@ -11,8 +11,8 @@ function newSlug() {
   return `site-${Array.from(bytes, (byte) => ALPHABET[byte % ALPHABET.length]).join("")}`;
 }
 
-// 建立網站，同時發一把「認領密鑰」給建立的那個瀏覽器。之後第一次登入修改時，
-// 要拿得出這把密鑰才能把網站綁到自己的帳號，光知道網址的人搶不走。
+// 建立網站，同時發一把「認領密鑰」給建立的那個瀏覽器。之後放照片、修改網站時，
+// 要拿得出這把密鑰（ownsSite()），光知道網址的人改不了。
 export async function createSite(env, content) {
   const now = Date.now();
   const secret = newSecret();

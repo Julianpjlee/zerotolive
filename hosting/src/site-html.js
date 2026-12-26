@@ -30,11 +30,15 @@ ${block.lead ? `<p class="lead">${escape(block.lead)}</p>` : ""}
 // 外框（.photo）的長寬比由 CSS 決定，圖片用 object-fit:cover 填滿，所以載入前後版面不會跳動。
 // width、height 是這個位置的比例；示意照片在清單裡有寫實際尺寸時用實際尺寸。
 const UPLOAD = /^upload:([0-9a-f]{32})$/;
+// 上傳的照片從哪個路徑拿。公開的網站固定是 /_z/photo/；只有預覽頁（siteBody() 的 photoBase）會換成帶著預覽鑰匙的路徑。
+// 這是每次畫頁面時由我們自己設定的值，不是客戶的字。
+const PHOTO_BASE = "/_z/photo/";
+let photoBase = PHOTO_BASE;
 
 function source(ref, alt) {
   if (typeof ref !== "string" || !ref) return null;
   const upload = UPLOAD.exec(ref);
-  if (upload) return { src: `/_z/photo/${upload[1]}`, alt, stock: false };
+  if (upload) return { src: `${photoBase}${upload[1]}`, alt, stock: false };
   if (!ref.startsWith("stock:")) return null;
   const id = ref.slice(6);
   if (!Object.hasOwn(STOCK, id) || !/^[a-z0-9-]+$/.test(id)) return null;
@@ -299,7 +303,7 @@ ${links.length ? `<nav aria-label="頁尾選單">${links.map(([id, label]) => `<
 </footer>`;
 }
 
-const LABELS = {
+export const LABELS = {
   food: { features: "特色", items: "品項", gallery: "照片", story: "故事", contact: "來店資訊" },
   service: { items: "服務項目", gallery: "照片", features: "特色", story: "關於我們", contact: "聯絡" },
   portfolio: { gallery: "作品", items: "接案項目", story: "關於我", features: "合作方式", contact: "聯絡" },
@@ -349,7 +353,17 @@ const ART = {
 };
 
 // 回傳 <body> 內的 HTML。content 必須先經過 normalize()。
-export function siteBody(content, home) {
+// photoBase：預覽頁才給，格式固定是 /_z/preview/<64 個十六進位字元>/photo/；其他寫法一律當作沒給。
+export function siteBody(content, home, { photoBase: base = "" } = {}) {
+  photoBase = /^\/_z\/preview\/[0-9a-f]{64}\/photo\/$/.test(base) ? base : PHOTO_BASE;
+  try {
+    return render(content, home);
+  } finally {
+    photoBase = PHOTO_BASE;
+  }
+}
+
+function render(content, home) {
   const labels = LABELS[content.template];
   const blocks = { features: features(content), items: items(content), gallery: gallery(content), story: story(content), contact: contact(content) };
   const order = Object.keys(labels).filter((id) => blocks[id]);

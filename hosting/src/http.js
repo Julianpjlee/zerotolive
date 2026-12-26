@@ -30,9 +30,9 @@ export async function readBytes(request, max) {
 }
 
 // 只收一般表單，長度要先講清楚（規則見 readBytes）。
-export async function readForm(request) {
+export async function readForm(request, max = BODY_MAX) {
   if (!/^application\/x-www-form-urlencoded\b/i.test(request.headers.get("content-type") ?? "")) return null;
-  const bytes = await readBytes(request, BODY_MAX);
+  const bytes = await readBytes(request, max);
   return bytes && new URLSearchParams(new TextDecoder().decode(bytes));
 }
 

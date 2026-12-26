@@ -1,4 +1,5 @@
 import { TEMPLATES } from "./content.js";
+import { when } from "./edit-pages.js";
 import { escape, page } from "./html.js";
 import { CONTACT_MAX, EXTRA_MAX, GALLERY_MAX, PHOTO_MAX, PHOTOS_PER_SITE, PHOTOS_SITE_BYTES, PROMPT_MAX } from "./limits.js";
 import { photoSlots } from "./photos.js";
@@ -79,7 +80,7 @@ const placed = (ref) => (ref ? "（已經有照片，會換成新的）" : "");
 // 「放上自己的照片」的表單，只給建立網站的那個瀏覽器。沒有腳本也能用（小的照片直接送出）；
 // 有腳本時 /_z/upload.js 會先把太大的照片縮小。品項的名稱是客戶的字，一樣經過 escape()。
 // 下面列出現在放著的每一張照片，各有一顆「拿掉」（一般的表單，不需要腳本）。
-function photoForm({ slug, content, usage, note }) {
+function photoForm({ slug, content, usage, note, locked }) {
   const query = noteQuery(note);
   const left = Math.max(0, PHOTOS_PER_SITE - usage.count);
   const upload = (ref) => ref.startsWith("upload:");
@@ -102,12 +103,27 @@ function photoForm({ slug, content, usage, note }) {
     .filter(shown)
     .map(
       ({ slot, ref }) => `<li><span>${where(slot)}${ref.startsWith("stock:") ? "<span class=\"muted small\">（示意照片）</span>" : ""}</span>
-<form method="post" action="/done/${slug}/photo/remove${query}"><input type="hidden" name="slot" value="${escape(slot)}"><input type="hidden" name="was" value="${escape(ref)}"><button type="submit">拿掉</button></form></li>`,
+${locked ? "" : `<form method="post" action="/done/${slug}/photo/remove${query}"><input type="hidden" name="slot" value="${escape(slot)}"><input type="hidden" name="was" value="${escape(ref)}"><button type="submit">拿掉</button></form>`}</li>`,
     )
     .join("\n");
+  const list = rows
+    ? `<h3>現在放著的照片</h3>
+${locked ? "" : `<p class="muted small">拿掉之後，照片馬上從網站上消失（訪客的瀏覽器最多再留一天）。檔案會先留著，這樣按「回到上一版」照片還在；等你下一次修改或換照片，才會真的刪除。示意照片拿掉後不會再自己放回來。</p>`}
+<ul class="placed">
+${rows}
+</ul>`
+    : "";
+  // 有還沒發布的修改時，先不能動照片：照片是直接改公開的網站，會和那份修改對不上。
+  if (locked) {
+    return `<div class="todo">
+<h2>放上自己的照片</h2>
+<p class="muted small">你有一份還沒發布的修改。先把它發布或放棄，再來放照片或拿掉照片。</p>
+${list}
+</div>`;
+  }
   return `<div class="todo">
 <h2>放上自己的照片</h2>
-<p class="muted small">照片會馬上出現在網站上。這個網站還可以再放 ${left} 張（最多 ${PHOTOS_PER_SITE} 張、合計 ${megabytes(PHOTOS_SITE_BYTES)}，現在用了 ${megabytes(usage.bytes)}；換掉或拿掉的不算）。</p>
+<p class="muted small">照片會馬上出現在網站上。這個網站還可以再放 ${left} 張（最多留 ${PHOTOS_PER_SITE} 張、合計 ${megabytes(PHOTOS_SITE_BYTES)}，現在留著 ${usage.count} 張、${megabytes(usage.bytes)}）。剛換掉或拿掉的照片會先留著、也算在裡面，這樣「回到上一版」照片還在；等你下一次修改或換照片才會刪除。</p>
 <form method="post" action="/done/${slug}/photo${query}" enctype="multipart/form-data" data-photo-form>
 <label for="slot">要放在哪裡？</label>
 <select id="slot" name="slot">
@@ -118,52 +134,83 @@ ${options}
 <p class="muted small hint">可以用 JPEG、PNG 或 WebP，一張最大 ${megabytes(PHOTO_MAX)}。手機拍的照片通常比較大，我們會先在你的瀏覽器裡縮小再上傳；如果還是太大，請先自己縮小。存檔前會移除拍攝地點、裝置等隱藏資訊。請只放你自己拍的、或有權使用的照片。</p>
 <button type="submit">放上照片</button>
 </form>
+${list}
+</div>`;
+}
+
+// 「修改網站」：只給建立者。沒有草稿時是一顆「修改網站內容」；有草稿時帶去「這次改了什麼」。
+// 有上一版而且沒有草稿時，多一顆「回到上一版」（一般的表單）。live、prev 是版號，draft、prev.at 是時間，都是數字。
+function editBox({ slug, versions }) {
+  const { live, prev, draft } = versions;
+  return `<div class="todo">
+<h2>修改網站</h2>
 ${
-  rows
-    ? `<h3>現在放著的照片</h3>
-<p class="muted small">拿掉之後，照片馬上從網站上消失，檔案也會刪除（訪客的瀏覽器最多再留一天）。示意照片拿掉後不會再自己放回來。</p>
-<ul class="placed">
-${rows}
-</ul>`
+  draft
+    ? `<p class="muted small">你有一份還沒發布的修改（${when(draft.at)} 存的）。訪客現在看到的還是原本的網站。</p>
+<a class="button" href="/edit/${slug}/review">看改了什麼，決定要不要發布</a>
+<a class="button secondary" href="/edit/${slug}">繼續修改</a>`
+    : `<p class="muted small">名稱、文字、${escape(versions.items)}、聯絡資訊、配色都可以改。改完先看預覽，按「發布」才會換到網站上。</p>
+<a class="button" href="/edit/${slug}">修改網站內容</a>`
+}
+${
+  prev && !draft
+    ? `<h3>回到上一版</h3>
+<p class="muted small">上一版是 ${when(prev.at)} 發布的。按下去，網站馬上換回那一版；想換回來，再按一次就好。</p>
+<form method="post" action="/edit/${slug}/restore"><input type="hidden" name="live" value="${live}"><input type="hidden" name="prev" value="${prev.version}"><button class="secondary" type="submit">回到上一版</button></form>`
     : ""
 }
 </div>`;
 }
 
+// 做完一件事轉回完成頁時，最上面的那句話。代號是固定的這幾個（網址上的 ?did=），寫別的一律當作沒有。
+export const DID = {
+  published: "發布了，網站已經換成新的內容。",
+  discarded: "那份修改已經放棄，網站沒有變。",
+  restored: "已經回到上一版。想換回來，再按一次「回到上一版」就好。",
+  same: "內容和現在的網站一模一樣，所以沒有存。",
+};
+export const readDid = (value) => (Object.hasOwn(DID, value) ? value : "");
+
 // owner：這個瀏覽器是不是建立網站的那一個。不是的話只顯示網址，不顯示還沒提供的資料，也沒有照片表單。
 // slug、usage（{ count, bytes }：現在用了幾張、多少位元組）：有給 slug 才顯示照片表單。error：上傳失敗時的說明。
 // note：標題下面的說明是哪一句（NOTES 的代號）。simulated 是舊的寫法，等於 note: "sample"。
-export function donePage({ content, url, note = "", simulated = false, owner = false, slug = "", usage = { count: 0, bytes: 0 }, error = "", status = 200 }) {
+// versions（只有建立者）：{ live（版號）, prev: { version, at } | null, draft: { at } | null, items（這個版型怎麼叫品項） }。
+// did：剛做完的事（DID 的代號），只給建立者看。
+export function donePage({ content, url, note = "", simulated = false, owner = false, slug = "", usage = { count: 0, bytes: 0 }, error = "", status = 200, versions = null, did = "" }) {
   const upload = owner && Boolean(slug);
+  const locked = Boolean(versions?.draft);
   const which = Object.hasOwn(NOTES, note) ? note : simulated ? "sample" : "";
   const response = page({
     status,
     form: true,
     title: "網站上線了｜ZeroToLive",
     // 只有照片表單需要這一支腳本（縮小太大的照片），而且只能是後台自己網域下的檔案。
-    head: upload ? `<script src="/_z/upload.js" defer></script>` : "",
+    // 有草稿時沒有上傳表單，也就不載入腳本。
+    head: upload && !locked ? `<script src="/_z/upload.js" defer></script>` : "",
     body: `<main>
 <h1>網站上線了</h1>
 ${which ? `<p class="note small">${NOTES[which]}</p>` : ""}
 <p class="muted">「${escape(content.name)}」的網站做好了（${TEMPLATES[content.template].label}版型）。網址在下面，現在就能打開，也可以直接傳給別人。</p>
 <a class="address" href="${escape(url)}">${escape(url)}</a>
 <a class="button" href="${escape(url)}">打開我的網站</a>
+${owner && Object.hasOwn(DID, did) ? `<p class="notice" role="status">${DID[did]}</p>` : ""}
 ${error ? `<p class="error" role="alert">${escape(error)}</p>` : ""}
-${upload ? photoForm({ slug, content, usage, note: which }) : ""}
+${upload && versions ? editBox({ slug, versions }) : ""}
+${upload ? photoForm({ slug, content, usage, note: which, locked }) : ""}
 ${
   owner && content.missing.length
     ? `<div class="todo">
 <h2>網站上還沒有這些</h2>
 <p class="muted small">這些資料你還沒告訴我們，我們不會自己編，所以網站上先不放。</p>
 <ul>${content.missing.map((item) => `<li>${escape(item)}</li>`).join("")}</ul>
-<p class="muted small later">修改網站的功能還在做，現在還不能補。做好之後，你就能在這裡把它們加上去。</p>
+<p class="muted small later">${versions ? "要補上的話，按上面的「修改網站內容」。" : "要補上的話，請用建立這個網站的瀏覽器打開這一頁。"}</p>
 </div>`
     : ""
 }
 </main>`,
   });
   // 這一頁（而且只有建立者看到的這一頁）多開放「自己網域下的腳本」，其他頁面與客戶的網站維持完全沒有腳本。
-  if (upload) response.headers.set("content-security-policy", `${response.headers.get("content-security-policy")}; script-src 'self'`);
+  if (upload && !locked) response.headers.set("content-security-policy", `${response.headers.get("content-security-policy")}; script-src 'self'`);
   return response;
 }
 
@@ -181,6 +228,25 @@ export function sitePage(content, home) {
     .filter(Boolean)
     .join("\n");
   return page({ site: true, fonts: content.template !== "service", title, description, head, body: siteBody(content, home) });
+}
+
+// 草稿的預覽：和公開的網站用同一個 siteBody()，只多一條「預覽，還沒發布」。放在客戶自己的網域、猜不到的網址上。
+// - 不留快取、不給搜尋引擎（X-Robots-Tag 與 <meta name="robots">）；CSP 和公開的網站一樣，沒有腳本也沒有表單。
+// - 發布、放棄的按鈕不放在這裡（客戶的網域不放表單）：橫條上只有一個回後台的連結，網址是我們自己組的。
+// - 這一頁是 no-referrer，所以點出去的連結不會把預覽的網址帶出去。
+// - 照片從 /_z/preview/<鑰匙>/photo/<代號> 拿：草稿用到的照片不一定在公開的那一版裡。
+export function previewPage(content, home, { slug, token }) {
+  const title = escape(content.tagline ? `${content.name}｜${content.tagline}` : content.name);
+  const response = page({
+    site: true,
+    fonts: content.template !== "service",
+    title: `預覽｜${title}`,
+    head: `<meta name="robots" content="noindex, nofollow">\n<meta name="theme-color" content="${THEME[content.palette].brand}">`,
+    body: `${siteBody(content, home, { photoBase: `/_z/preview/${token}/photo/` })}
+<aside class="preview-bar" aria-label="預覽"><p><strong>預覽，還沒發布</strong><span>訪客現在看到的還是原本的網站。</span></p><a href="${escape(home)}/edit/${slug}/review">回去發布或繼續修改</a></aside>`,
+  });
+  response.headers.set("x-robots-tag", "noindex, nofollow");
+  return response;
 }
 
 // 瀏覽器分頁上的小圖示：和頁首一樣，品牌色的底加上名稱的第一個字。網址是固定的，不帶任何客戶的字。

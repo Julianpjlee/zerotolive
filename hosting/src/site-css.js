@@ -505,4 +505,9 @@ body{margin:0}
   .wrap{padding:0 1.25rem}
 }
 @media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}.button{transition:none}}
+.preview-bar{position:sticky;bottom:0;z-index:20;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.5rem 1.25rem;padding:.75rem 1.25rem;background:#fef3c7;color:#451a03;border-top:2px solid #b45309;font-family:system-ui,-apple-system,"Noto Sans TC","PingFang TC","Microsoft JhengHei",sans-serif;font-size:.9375rem;line-height:1.5}
+.preview-bar p{margin:0}
+.preview-bar strong{display:inline-block;margin-right:.75rem;font-size:1.0625rem}
+.preview-bar a{flex:none;padding:.5rem 1rem;border-radius:999px;background:#451a03;color:#fff;font-weight:700;text-decoration:none}
+.preview-bar a:focus-visible{outline:3px solid #b45309;outline-offset:2px}
 `;

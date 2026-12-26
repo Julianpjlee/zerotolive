@@ -18,7 +18,7 @@ export const TEMPLATES = {
 // 先把原始字串切到 max*4 個 UTF-16 單位再處理，超長的輸入也不會花力氣；最後依「字」裁切，不會切壞一個字。
 const INVISIBLE = /[\p{Cf}\p{Cs}\u115f\u1160\u3164\uffa0\u{e0000}-\u{e0fff}]/gu;
 
-function text(value, max, { multiline = false } = {}) {
+export function text(value, max, { multiline = false } = {}) {
   if (typeof value !== "string") return "";
   const cleaned = value
     .slice(0, max * 4)
@@ -53,6 +53,21 @@ function photo(value, template, { stock = true } = {}) {
   return Object.hasOwn(STOCK, id) && STOCK[id].templates.includes(template) ? value : "";
 }
 
+// 每個欄位最多幾個字、每個清單最多幾列。normalize() 與修改網站的表單（src/edit.js）用同一份，
+// 表單才能在送出前就告訴客戶上限是多少。
+export const LIMITS = {
+  name: 24,
+  tagline: 40,
+  hero: { eyebrow: 30, lines: 3, line: 16, lead: 90 },
+  features: { eyebrow: 24, title: 24, lead: 80, rows: 3, rowTitle: 14, rowText: 70 },
+  items: { eyebrow: 24, title: 24, lead: 80, rows: 6, name: 16, note: 28, text: 80, tags: 3, tag: 8 },
+  story: { eyebrow: 24, title: 24, lines: 3, line: 14, text: 320 },
+  info: { rows: 6, label: 10, value: 60 },
+  contact: { title: 28, text: 80 },
+  missing: { rows: 6, text: 20 },
+};
+const L = LIMITS;
+
 // 回傳整理過的內容；缺少必要內容（名稱、主標題）時回傳 null。
 export function normalize(raw) {
   const input = object(raw);
@@ -68,30 +83,30 @@ export function normalize(raw) {
   const content = {
     template,
     palette: pick(input.palette, palettes, palettes[0]),
-    name: text(input.name, 24),
-    tagline: text(input.tagline, 40),
-    hero: { eyebrow: text(hero.eyebrow, 30), // 主標題由寫的人決定在哪裡換行（最多三行），中文自動換行常常斷在奇怪的地方。
-      headline: list(typeof hero.headline === "string" ? [hero.headline] : hero.headline, 3, (line) => text(line, 16)), lead: text(hero.lead, 90) },
+    name: text(input.name, L.name),
+    tagline: text(input.tagline, L.tagline),
+    hero: { eyebrow: text(hero.eyebrow, L.hero.eyebrow), // 主標題由寫的人決定在哪裡換行（最多三行），中文自動換行常常斷在奇怪的地方。
+      headline: list(typeof hero.headline === "string" ? [hero.headline] : hero.headline, L.hero.lines, (line) => text(line, L.hero.line)), lead: text(hero.lead, L.hero.lead) },
     features: {
-      eyebrow: text(features.eyebrow, 24),
-      title: text(features.title, 24),
-      lead: text(features.lead, 80),
-      list: list(features.list, 3, (item) => {
-        const feature = { title: text(object(item).title, 14), text: text(object(item).text, 70) };
+      eyebrow: text(features.eyebrow, L.features.eyebrow),
+      title: text(features.title, L.features.title),
+      lead: text(features.lead, L.features.lead),
+      list: list(features.list, L.features.rows, (item) => {
+        const feature = { title: text(object(item).title, L.features.rowTitle), text: text(object(item).text, L.features.rowText) };
         return feature.title && feature.text ? feature : null;
       }),
     },
     items: {
-      eyebrow: text(items.eyebrow, 24),
-      title: text(items.title, 24),
-      lead: text(items.lead, 80),
-      list: list(items.list, 6, (item) => {
+      eyebrow: text(items.eyebrow, L.items.eyebrow),
+      title: text(items.title, L.items.title),
+      lead: text(items.lead, L.items.lead),
+      list: list(items.list, L.items.rows, (item) => {
         const entry = {
-          name: text(object(item).name, 16),
+          name: text(object(item).name, L.items.name),
           icon: pick(object(item).icon, ICONS, ""),
-          note: text(object(item).note, 28),
-          text: text(object(item).text, 80),
-          tags: list(object(item).tags, 3, (tag) => text(tag, 8)),
+          note: text(object(item).note, L.items.note),
+          text: text(object(item).text, L.items.text),
+          tags: list(object(item).tags, L.items.tags, (tag) => text(tag, L.items.tag)),
           // 個別品項的照片只能是客戶自己上傳的：示意照片放在品項上，會被當成實際商品。
           photo: photo(object(item).photo, template, { stock: false }),
         };
@@ -99,17 +114,17 @@ export function normalize(raw) {
       }),
     },
     story: {
-      eyebrow: text(story.eyebrow, 24),
-      title: text(story.title, 24),
-      quote: list(story.quote, 3, (line) => text(line, 14)),
-      text: text(story.text, 320, { multiline: true }),
+      eyebrow: text(story.eyebrow, L.story.eyebrow),
+      title: text(story.title, L.story.title),
+      quote: list(story.quote, L.story.lines, (line) => text(line, L.story.line)),
+      text: text(story.text, L.story.text, { multiline: true }),
     },
     // 只放客戶自己提供的事實（營業時間、地址、電話……），AI 不可以自己編。
-    info: list(input.info, 6, (item) => {
-      const row = { label: text(object(item).label, 10), value: text(object(item).value, 60) };
+    info: list(input.info, L.info.rows, (item) => {
+      const row = { label: text(object(item).label, L.info.label), value: text(object(item).value, L.info.value) };
       return row.label && row.value ? row : null;
     }),
-    contact: { title: text(contact.title, 28), text: text(contact.text, 80) },
+    contact: { title: text(contact.title, L.contact.title), text: text(contact.text, L.contact.text) },
     // hero、story 可以是示意照片或客戶上傳的照片；gallery（作品、店內照片）只能是客戶上傳的。
     photos: {
       hero: photo(photos.hero, template),
@@ -117,7 +132,7 @@ export function normalize(raw) {
       gallery: list(photos.gallery, 6, (item) => photo(item, template, { stock: false })),
     },
     // 客戶還沒提供、建議補上的資料。只顯示在完成頁，不會出現在公開網站上。
-    missing: list(input.missing, 6, (item) => text(item, 20)),
+    missing: list(input.missing, L.missing.rows, (item) => text(item, L.missing.text)),
   };
   return content.name && content.hero.headline.length ? content : null;
 }

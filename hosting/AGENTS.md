@@ -10,11 +10,12 @@
 - 客戶只能填內容，不能決定版面、HTML 或網址名稱。
 - 客戶寫的網址永遠不會變成 `href`。連結的網址只由我們自己組，規則見「聯絡方式的連結」。
 - 客戶的網站都在同一個網域的子網域下，彼此不可信任：不要設定 `Domain=` 的 Cookie，表單只接受後台自己送出的（見「表單的來源與大小」）。
-- 客戶的網站只有讀取（`GET /`、`GET /_z/icon.svg`、`GET /_z/photo/<32 個十六進位字元>`，以及靜態的 `/_z/stock/*.jpg`），不放表單或登入。
-- 內容放在 `site_versions`，每次發布新增一筆，不覆蓋舊的；`sites.live_version` 指向公開的那一版。
+- 客戶的網站只有讀取（`GET /`、`GET /_z/icon.svg`、`GET /_z/photo/<32 個十六進位字元>`、草稿的預覽 `GET /_z/preview/<64 個十六進位字元>` 與它的照片 `…/photo/<32 個十六進位字元>`，以及靜態的 `/_z/stock/*.jpg`），不放表單或登入。
+- 客戶寫的內容不可以在後台的網域畫成「一整頁網站」（`siteBody()` 只在客戶的網域用）。後台的頁面只把客戶的字放在輸入框與清單裡，一樣經過 `escape()`。
+- 內容放在 `site_versions`，每次發布新增一筆，不覆蓋舊的；`sites.live_version` 指向公開的那一版，`sites.prev_version` 是可以「回到上一版」的那一版，還沒發布的修改在 `drafts`（一個網站最多一份）。一個網站只留這三份，其餘的在發布的同一個 `batch` 裡刪除（`src/versions.js`）。
 - 上線後不改已經存在的 migration，改資料表時新增檔案。
 - 入口檔 `src/index.js` 只能匯出 Worker 本身，共用常數放別的檔案（長度上限在 `src/limits.js`）。
-- 完成前執行 `npm test`（會啟動本機的 Workers 執行環境與 D1；三個測試檔一個接一個跑，分別用 8799、8798，照片的測試需要 `python3` 與 Pillow）與 `npm run build`。
+- 完成前執行 `npm test`（會啟動本機的 Workers 執行環境與 D1；四個測試檔一個接一個跑，伺服器分別用 8799、8798、8797，照片與修改的測試需要 `python3` 與 Pillow）與 `npm run build`。
 - 測試不要寫死示意照片的檔案內容、尺寸或說明文字：那些會跟著換照片而變。可以檢查的是「每一張都是 `kind: "photo"`、來源／作者／授權有寫、檔案是 250 KB 以內而且沒有 EXIF（APP1）的 JPEG」。
 - 必須停下來問使用者：登入 Cloudflare、部署、購買網域、任何會產生費用的動作。
 
@@ -29,14 +30,15 @@
 - `address`（地址或地區）、`hours`（營業／服務時間）：選填，各 `EXTRA_MAX` 60 字，收在「想多填一點」裡。
 - 沒填 `prompt` 或任何一欄超過上限：400，退回表單，四個欄位都留著。
 
-完成頁 `/done/<名稱>` 任何人拿到網址都能開，但「網站上還沒有這些」（`missing`）、「放上自己的照片」的表單與「現在放著的照片」（每一張一顆「拿掉」）只給建立的那個瀏覽器看：請求要帶 `__Host-claim-<名稱>` Cookie，而且雜湊後和 `sites.claim_hash` 一樣（`src/sites.js` 的 `ownsSite()`）。沒有 Cookie 或值不對，只顯示網址，也沒有腳本。
+完成頁 `/done/<名稱>` 任何人拿到網址都能開，但「修改網站」（修改網站內容、還沒發布的修改、回到上一版）、「網站上還沒有這些」（`missing`）、「放上自己的照片」的表單與「現在放著的照片」（每一張一顆「拿掉」）只給建立的那個瀏覽器看：請求要帶 `__Host-claim-<名稱>` Cookie，而且雜湊後和 `sites.claim_hash` 一樣（`src/sites.js` 的 `ownsSite()`）。沒有 Cookie 或值不對，只顯示網址，也沒有腳本。
 
 後台的網址只有這些，其餘 404：
 
 - `GET /`、`POST /`：表單與生成。
-- `GET /done/<名稱>`：完成頁。網址上的 `?demo=` 決定標題下面那句說明（見「生成」）。
+- `GET /done/<名稱>`：完成頁。網址上的 `?demo=` 決定標題下面那句說明（見「生成」）；`?did=` 是剛做完的事（`published`／`discarded`／`restored`／`same`，`pages.js` 的 `DID`），只給建立者看，其他寫法不顯示。
 - `POST /done/<名稱>/photo`：上傳一張照片（只有建立者），成功後轉回完成頁，照片馬上公開。
 - `POST /done/<名稱>/photo/remove`：拿掉一個位置的照片（只有建立者），成功後轉回完成頁，照片馬上不再公開。
+- `/edit/<名稱>` 底下七個（只有建立者，見「客戶自己修改網站」）：`GET`／`POST /edit/<名稱>`、`GET …/review`、`GET …/preview`、`POST …/publish`、`POST …/discard`、`POST …/restore`。
 - `GET /_z/style.css`、`GET /_z/site.css`、`GET /_z/upload.js`（腳本只有後台的網域有，客戶的網域是 404）。
 - `/_z/stock/*.jpg`：`public/` 裡的靜態檔案（`wrangler.jsonc` 的 `assets`），不經過 Worker。`public/` 只放可以公開的檔案。
 
@@ -47,7 +49,7 @@
   - 沒有 `Sec-Fetch-Site` 時，`Origin` 必須和後台的網址完全一樣。
   - 其餘一律拒絕：兩個都沒有、`Origin: null`、`none`、`same-site`（客戶的子網域）、`cross-site`。
 - 所以後台自己的表單頁與完成頁送 `Referrer-Policy: same-origin`（`no-referrer` 會讓瀏覽器送出 `Origin: null`，表單會被自己擋掉）。客戶的網站與「找不到」的頁面維持 `no-referrer`。
-- `readForm()` 只收 `application/x-www-form-urlencoded`，而且一定要有 `Content-Length`：整數、不超過 `BODY_MAX`（16 KB）。分段上傳（chunked）或沒寫長度的不收。讀的時候自己再數一次，超過就中斷。不合的一律 400。
+- `readForm()` 只收 `application/x-www-form-urlencoded`，而且一定要有 `Content-Length`：整數、不超過 `BODY_MAX`（16 KB）；只有修改網站的表單（`POST /edit/<名稱>`）欄位多，上限是 `EDIT_BODY_MAX`（64 KB）。分段上傳（chunked）或沒寫長度的不收。讀的時候自己再數一次，超過就中斷。不合的一律 400。
 - 唯一的例外是上傳照片（`src/photos.js` 的 `receivePhoto()`）：只有 `POST /done/<名稱>/photo` 收 `multipart/form-data`，上限是 `PHOTO_BODY_MAX`。一樣先過 `sameOrigin()`，一樣要有 `Content-Length`、自己再數一次（`readBytes()`）；而且先確認是建立者才讀內容，內容在上限以內才交給內建的解析器。其他網址不要收 multipart。
 - 拿掉照片（`receiveRemoval()`）是一般的表單，走 `readForm()`，一樣先過 `sameOrigin()`、先確認是建立者才讀內容。
 - 本機注意：`wrangler dev` 前面的代理會改寫標頭裡的網址，`https://` 或帶 `:80` 的 `Origin` 在本機會被當成一樣。這只發生在本機，規則用 `sameOrigin()` 的單元測試確認。
@@ -96,12 +98,14 @@
   - PNG 的 `iCCP`：名稱改成固定的 `icc`，壓縮的內容不解開，只看格式與大小；不合的整個區塊丟掉。
   - PNG 的 `PLTE`：全彩（色彩類型 2、6）用不到調色盤，丟掉；調色盤圖片照留。
   - WebP 的 `ALPH`：標頭沒有宣告透明就丟掉；`ICCP` 不像真的描述檔就丟掉，標頭的記號跟著改。
-- 大小與數量：一張 `PHOTO_MAX`（1.5 MB，處理後）、整個請求 `PHOTO_BODY_MAX`、一個網站 `PHOTOS_PER_SITE`（12 張）而且合計 `PHOTOS_SITE_BYTES`（6 MB）、相簿 `GALLERY_MAX`（6 張）、全部網站合計 `PHOTOS_TOTAL_MAX`。張數與大小只算公開那一版用到的，而且在寫入的同一句 SQL 裡檢查，同時送很多張也不會超過。
-- 每上傳或拿掉一張就發布成新的一版（照片、新版本、`live_version`、清理在同一個 `batch` 裡），舊的版本都留著。
-- 資料庫裡只留「公開那一版用得到」的照片：被換掉、拿掉的那一筆在同一個 `batch` 裡刪除（`sweep()`），不佔張數與空間。代價是舊的版本可能指著已經刪掉的照片；之後做「回到上一版」時，重新發布前要把找不到的代號清成空字串。
+- 大小與數量：一張 `PHOTO_MAX`（1.5 MB，處理後）、整個請求 `PHOTO_BODY_MAX`、一個網站 `PHOTOS_PER_SITE`（12 張）而且合計 `PHOTOS_SITE_BYTES`（6 MB）、相簿 `GALLERY_MAX`（6 張）、全部網站合計 `PHOTOS_TOTAL_MAX`。張數與大小算的是「留著的檔案」（公開的那一版、上一版、草稿用到的，見下一條），而且在寫入的同一句 SQL 裡檢查，同時送很多張也不會超過。完成頁寫的數字就是留著的張數與大小，不要寫成「換掉的不算」。
+- 每上傳或拿掉一張就發布成新的一版（照片、新版本、`live_version`／`prev_version`、清理在同一個 `batch` 裡）；原本公開的那一版變成上一版，更早的刪除（`prune()`）。
+- 資料庫裡留著的照片 = 公開的那一版、上一版、草稿，三份內容裡「放照片的位置」用到的；其餘的在同一個 `batch` 裡刪除（`src/versions.js` 的 `sweep()`，條件整個寫在 SQL 裡）。所以被換掉、拿掉的照片會多留一陣子（回到上一版用得到），等下一次發布把那一版擠掉才真的刪除，這段時間仍然算在張數與空間裡。對客戶要照實說（完成頁有寫），不要寫成「檔案馬上刪除」。
+- 張數滿了的時候不能直接換掉現有的照片（被換掉的那一張還要留給上一版）：先拿掉一張，再放新的。
+- 有草稿的時候不能上傳或拿掉照片（`PHOTO_ERRORS.draft`，409；SQL 裡也有 `NO_DRAFT` 的條件）：照片是直接改公開的那一版，會和草稿對不上。完成頁這時候不顯示照片表單，也不載入腳本。
 - 拿掉（`POST /done/<名稱>/photo/remove`）：欄位 `slot` 是 `hero`、`story`、`gallery-<第幾張>`、`item-<第幾個品項>`（都從 0 開始），選填的 `was` 是送出時那個位置的照片代號；有給就要對得上，免得在舊的分頁按下去、拿掉的是後來才放的另一張。上傳的與示意照片都可以拿掉。那個位置沒有照片或對不上：400，網站不變。
 - 完成頁（只有建立者）列出網站上看得到的每一張照片，各有一顆「拿掉」；那是一般的表單，不需要腳本。
-- 送出照片（`servePhoto()`）只送公開那一版的內容裡有的代號：被換掉、拿掉的一律 404（資料庫裡也已經刪了，這是第二道檢查）。一定同時比對網站名稱，別的網站的代號拿不到，後台的網域也沒有。
+- 送出照片（`servePhoto()`）只送公開那一版的內容裡有的代號：被換掉、拿掉的一律 404（就算檔案還留給上一版）。草稿用到的照片只從預覽的網址送（`servePreviewPhoto()`，`Cache-Control: no-store`）。一定同時比對網站名稱，別的網站的代號拿不到，後台的網域也沒有。
 - 標頭固定：我們自己判斷的 `Content-Type`、`X-Content-Type-Options: nosniff`、`Content-Security-Policy: default-src 'none'`、`Cross-Origin-Resource-Policy: same-origin`、`Content-Disposition: inline`、`Cache-Control: public, max-age=86400`（`PHOTO_CACHE`）。代號不重複使用。
 - 快取：瀏覽器最多留一天，沒有 `immutable`，所以拿掉的照片最多一天後從訪客的瀏覽器消失。不放進 Cloudflare 的節點快取（不用 `caches.default`）。之後要加節點快取，時間不可以超過 `max-age`，而且拿掉照片時要清掉。
 - 試用階段照片直接存在 D1 的 `photos` 資料表（`migrations/0002_photos.sql`，一筆最大 2,000,000 位元組）。要不要改放 R2 是上線前的決定；改的時候上面的檢查與標頭都要留著。
@@ -109,7 +113,7 @@
 ## 唯一的腳本
 
 - 整個後台只有 `/_z/upload.js`（內容在 `src/photos.js` 的 `UPLOAD_JS`）：送出前在瀏覽器裡把太大的照片縮小（`PHOTO_SHRINK_OVER`、`PHOTO_SHRINK_SIDE`），因為伺服器沒辦法縮圖。它不連網路、不碰 Cookie，失敗就照原樣送出。
-- 只有建立者看到的完成頁載入它（`<script src="/_z/upload.js" defer>`），那一頁的 CSP 在最後多一條 `script-src 'self'`。別人看到的完成頁、表單頁、「找不到」的頁面與所有客戶的網站都沒有 `<script>`，CSP 也沒有 `script-src`。
+- 只有建立者看到的完成頁載入它（`<script src="/_z/upload.js" defer>`），那一頁的 CSP 在最後多一條 `script-src 'self'`；有草稿時那一頁沒有上傳表單，也就不載入。別人看到的完成頁、表單頁、修改網站的每一頁、預覽、「找不到」的頁面與所有客戶的網站都沒有 `<script>`，CSP 也沒有 `script-src`。
 - 腳本只是幫忙：沒有腳本表單也能送，伺服器對每個檔案做一樣的檢查，不會因為瀏覽器處理過就放鬆。
 - 不可以有行內腳本、事件屬性、`unsafe-inline`、nonce 或別的網域的腳本。要在別的頁面用腳本之前，先停下來問使用者。
 
@@ -117,7 +121,7 @@
 
 - `<head>` 有分享用的 `og:type`、`og:site_name`、`og:title`、`og:description` 與 `theme-color`（品牌色，來自 `src/site-css.js` 的 `THEME`）。還沒有 `og:image`。
 - 小圖示 `GET /_z/icon.svg` 只有客戶的網域有：品牌色的底加上名稱的第一個字（經過 `escape()`）。網址固定，不帶任何客戶的字。
-- CSP 多一條 `img-src 'self'`（小圖示與照片），只有客戶的網站有；不要放寬成別的來源。頁面上的 `src` 只會是 `/_z/stock/<代號>.jpg`、`/_z/photo/<32 個十六進位字元>`。
+- CSP 多一條 `img-src 'self'`（小圖示與照片），只有客戶的網站有；不要放寬成別的來源。頁面上的 `src` 只會是 `/_z/stock/<代號>.jpg`、`/_z/photo/<32 個十六進位字元>`；預覽頁是 `/_z/preview/<鑰匙>/photo/<32 個十六進位字元>`（`siteBody()` 的 `photoBase`，只接受這一種寫法）。
 - `<img>` 的屬性都是我們自己寫的，只有 `alt` 是文字（經過 `escape()`）：封面「<名稱>的照片」、故事「<名稱>的故事照片」、相簿「<名稱>的相簿照片 N」（個人作品是「<名稱>的作品 N」）、品項用品項名稱；「的」前面不加空白。示意照片用 `STOCK` 裡的 `alt`。外框的長寬比由 CSS 決定，載入前後版面不會跳。
 - 選單裡最主要的那個連結是 `class="key"`；同一區有的品項有照片、有的沒有時，沒有的加 `no-photo`。個人作品的相簿用 `object-fit: contain`，作品不會被裁掉。
 - 資訊（`info`）只出現在聯絡區塊，頁尾不重複。`info` 沒有資料時整個聯絡區塊不出現。
@@ -185,19 +189,39 @@
   3. 在 `wrangler.jsonc` 加上 `"ai": { "binding": "AI" }`。
   4. 確認完成頁的三句說明（`?demo=1`／`own`／`busy`）在真的 AI 失敗時說的是對的。
   5. 先做每日額度與防濫用（見「上線前還沒做的事」），再對外開放。
-- `proposeEdit()`（用一句話修改網站）已經寫好並有測試，但**沒有接到任何網址**。要接的時候另外設計登入與確認的流程。
+- `proposeEdit()`（用一句話修改網站）已經寫好並有測試，但**沒有接到任何網址**。要接的時候，把它回傳的內容交給 `src/drafts.js` 的 `saveDraft()`（和表單同一條路：草稿 → 預覽 → 發布），不要另外寫存檔。
 - `proposeEdit()` 改資訊列時，放上去的不是模型抄的字，而是從客戶那句話裡找回來的原文（`quoteFrom()`）：少抄一碼的電話補回整串；聯絡方式前後要是完整的一段（`a@b.co?bcc=x` 這種黏著別的東西的不改）；找不到就不改。
 
-## 暫停中的功能
+## 客戶自己修改網站
 
-- 客戶自己修改網站（登入、認領、預覽、發布、復原）暫停。做到一半的程式在 git 紀錄裡（commit `504b9a3`），沒有測試過，要繼續時從那裡拿。
-- 認領用的 Cookie 與 `sites.claim_hash` 已經在發，留給這個功能用。
+建立者（`ownsSite()`，認領 Cookie）在完成頁按「修改網站內容」。沒有登入、沒有帳號；之前做到一半的登入版在 commit `504b9a3`，沒有沿用。整個流程沒有腳本。
+
+- 檔案：`src/drafts.js`（草稿、發布、放棄、回到上一版）、`src/versions.js`（共用的 SQL）、`src/edit.js`（內容 ↔ 表單欄位、「這次改了什麼」）、`src/edit-pages.js`（頁面）、`src/edit-routes.js`（網址）。資料表在 `migrations/0003_drafts.sql`。
+- 網址（後台的網域）。每一個都先確認是建立者才往下做、才讀內容；不是的話一律同一頁 403（`deniedPage()`），不管有沒有這個網站。POST 一樣先過 `sameOrigin()`，成功後都是 303。
+  - `GET /edit/<名稱>`：表單（有草稿就接著改）。`POST`：存成草稿 → `…/review`。
+  - `GET /edit/<名稱>/review`：「這次改了什麼」（`describeChanges()`：草稿和公開那一版逐欄比較）、看預覽、發布、繼續修改、放棄。
+  - `GET /edit/<名稱>/preview`：轉到客戶網域上的預覽網址。不改任何資料，所以是一般的連結。
+  - `POST /edit/<名稱>/publish`（欄位 `at`：那一頁看到的草稿時間，要對得上）、`POST …/discard`、`POST …/restore`（欄位 `live`、`prev`：那一頁看到的兩個版號，要對得上，連按兩次不會又換回去）。
+- 客戶可以改的：`normalize()` 收的每一個文字欄位、配色（只有這個版型的清單）、品項的小圖示（清單）、特色／品項／資訊列的增減與順序、提醒清單（只能拿掉）。**不能改的：版型、照片、任何版面。**
+- `saveDraft()` 是存草稿唯一的路：套用修改（整份，或 `patch: true` 只給要改的欄位）→ `guard()`（版型、封面／故事／相簿的照片一律沿用原本的；品項的照片只能是原本某個品項的那一張，每張最多用一次；`missing` 只能變少）→ `normalize()` → 寫進 `drafts`。和公開的一模一樣就不留草稿。
+- 表單沒有任何照片的欄位。品項的照片跟著「第幾格」走（`parseFields()` 從表單畫出來時的那份內容拿），所以表單要帶 `basis`（`basisOf()`：公開的版號＋草稿的時間）；對不上（別的分頁又存過）就不存，409，畫出最新的表單。
+- 清單的每一格都有欄位（品項 6、特色 3、資訊 6）：空的 = 沒有這一項；「排在第幾個」的下拉選單決定順序（`arrange()`）；勾「拿掉這一項」也可以。空的格子收在 `<details>` 的「＋ 加一項」裡。
+- 表單 → `normalize()` 必須不改變原本的內容（原樣送回 = 沒有草稿）。新增欄位時，`toFields()`、`parseFields()`、`editPage()`、`describeChanges()` 一起改，並讓 `tests/edit.test.js` 的 `rich()` 帶到那個欄位。個人作品版型不顯示金句，表單用隱藏欄位原樣帶著。
+- 不合的內容不會默默改掉：太長（說出哪一欄、上限、現在幾個字）、少了名稱或主標題、一列只填一半 → 400，退回表單，打的字都留著（`errors`）。夾了看不見的字元 → 拿掉後照存，但在 review 頁說明（`?note=cleaned`）。上限來自 `src/content.js` 的 `LIMITS`（`normalize()` 用的同一份）。
+- 預覽：在**客戶的網域** `GET /_z/preview/<鑰匙>`，和公開的網站用同一個 `siteBody()`，多一條「預覽，還沒發布」與回後台的連結（網址我們自己組；不放表單）。`Cache-Control: no-store`、`X-Robots-Tag: noindex, nofollow`、CSP 和公開的網站一樣、`Referrer-Policy: no-referrer`。
+  - 鑰匙 = SHA-256(認領密鑰 + 每次存檔換一次的 `salt`)，256 位元（`previewToken()`）；資料庫只存鑰匙的雜湊。再存一次、發布、放棄，舊的網址都失效。
+  - 為什麼不用 POST 轉過去：後台頁面的 CSP 是 `form-action 'self'`，Chrome 會擋掉表單送出後轉到別的網域。所以鑰匙要能由後台重新算出來，「看預覽」才可以是連結。
+- 發布（`publishDraft()`）：新的一版、公開它、原本公開的變成上一版、刪草稿、`prune()`、`sweep()`，同一個 `batch`。草稿記著自己照哪一版改的（`base_version`）；公開的已經不是那一版（`stale`）就不發布、說明原因，只能放棄。正常操作走不到（有草稿時照片與回到上一版都被擋），這是最後一道檢查。
+- 回到上一版（`restorePrevious()`）：`live_version` 和 `prev_version` 對調，再按一次就換回來；有草稿時不行（409）。兩版的照片都留著；萬一少了，把那個位置清空、當成新的一版發布，不會出現破圖。完成頁寫出上一版是什麼時候發布的（`when()`，台灣時間）。
+- 認領 Cookie 與 `sites.claim_hash` 是唯一的身分證明：Cookie 不見了（換瀏覽器、清除資料）就不能再改。
 
 ## 上線前還沒做的事
 
 - 打開 AI（步驟見「AI（還沒打開）」），並做 AI 的每日額度與防濫用：免費額度每天 10,000 neurons，用完之後所有人都只會拿到「只用客戶自己寫的字」的網站。
 - 照片改放 R2（現在放在 D1，免費資料庫總共 500 MB）。
-- 每次上傳或拿掉都會多一筆版本紀錄，要設上限。
+- 修改網站只認建立時的那個瀏覽器：換手機、清掉 Cookie 就不能再改。要不要加登入或「把修改權帶到別的裝置」。
+- 換掉、拿掉的照片會留到下一次發布（給「回到上一版」用）：確認這樣可以，並寫進隱私說明；或加一顆「現在就刪除」。
+- 過期的草稿（`stale`）現在只能放棄重改；之後有別的方式會改到公開的那一版（對話修改、後台下架）時，要做「把草稿接到新的那一版上」。
 - 在真的 Cloudflare 上量測上傳的 CPU 時間（免費方案 10ms）。
 - 繁體中文與用語檢查：AI 寫出來的字（簡體字、對岸用語）與介面上的字都要看過。
 - 防濫用：每個來源與全站的數量上限、驗證碼、不能放網址或冒用品牌的內容規則。

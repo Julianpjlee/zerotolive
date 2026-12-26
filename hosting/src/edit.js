@@ -1,0 +1,318 @@
+import { LIMITS, TEMPLATES, text } from "./content.js";
+import { ICONS } from "./icons.js";
+
+// 修改網站的表單：內容 ↔ 表單欄位，以及「這次改了什麼」的清單。都是純函式，不碰資料庫。
+//
+// 表單沒有任何照片的欄位。品項的照片跟著「第幾格」走：第 N 格原本是哪個品項，它的照片就留在那一格，
+// 換順序時一起移動（parseFields() 從原本的內容拿，不看表單）；saveDraft() 會再檢查一次。
+// 表單欄位的名稱：name、tagline、palette、hero.*、features.*、features.<格>.*、items.*、items.<格>.*、
+// story.*、contact.*、info.<格>.*、missing.<格>.drop、basis。
+
+const L = LIMITS;
+
+// 每個版型對各區塊的叫法，和網站選單上的字一樣。
+export const WORDS = {
+  food: { features: "特色", items: "品項", story: "故事", contact: "來店資訊" },
+  service: { features: "特色", items: "服務項目", story: "關於我們", contact: "聯絡" },
+  portfolio: { features: "合作方式", items: "接案項目", story: "關於我", contact: "聯絡" },
+};
+
+export const PALETTES = { forest: "森林綠", terracotta: "磚紅", navy: "深藍", teal: "藍綠", ink: "墨黑", plum: "深紫" };
+
+export const ICON_NAMES = {
+  cup: "杯子",
+  bun: "麵包",
+  swirl: "捲捲",
+  bowl: "碗",
+  leaf: "葉子",
+  sparkle: "亮晶晶",
+  calendar: "行事曆",
+  box: "箱子",
+  snow: "雪花",
+  home: "房子",
+  book: "書",
+  pencil: "鉛筆",
+  gift: "禮物",
+  camera: "相機",
+  tool: "工具",
+  star: "星星",
+};
+
+const range = (count) => Array.from({ length: count }, (_, index) => index);
+
+// 區塊開頭的三個欄位（小字、標題、說明）。
+const HEADS = { eyebrow: "標題上面的小字", title: "標題", lead: "標題下面的說明" };
+
+// 不在清單裡的文字欄位：[欄位名稱, 上限, 怎麼從內容拿, 錯誤訊息用的名稱, 可不可以分段]
+const scalars = (words) => [
+  ["name", L.name, (c) => c.name, "名稱"],
+  ["tagline", L.tagline, (c) => c.tagline, "一句話介紹"],
+  ["hero.eyebrow", L.hero.eyebrow, (c) => c.hero.eyebrow, "主標題上面的小字"],
+  ...range(L.hero.lines).map((i) => [`hero.headline.${i}`, L.hero.line, (c) => c.hero.headline[i] ?? "", `主標題第 ${i + 1} 行`]),
+  ["hero.lead", L.hero.lead, (c) => c.hero.lead, "主標題下面的介紹"],
+  ...["features", "items"].flatMap((block) => Object.entries(HEADS).map(([key, label]) => [`${block}.${key}`, L[block][key], (c) => c[block][key], `「${words[block]}」的${label}`])),
+  ["story.eyebrow", L.story.eyebrow, (c) => c.story.eyebrow, `「${words.story}」的標題上面的小字`],
+  ["story.title", L.story.title, (c) => c.story.title, `「${words.story}」的標題`],
+  ...range(L.story.lines).map((i) => [`story.quote.${i}`, L.story.line, (c) => c.story.quote[i] ?? "", `「${words.story}」的金句第 ${i + 1} 行`]),
+  ["story.text", L.story.text, (c) => c.story.text, `「${words.story}」的內文`, true],
+  ["contact.title", L.contact.title, (c) => c.contact.title, `「${words.contact}」的標題`],
+  ["contact.text", L.contact.text, (c) => c.contact.text, `「${words.contact}」的說明`],
+];
+
+// 內容 → 表單欄位（全部是字串）。空的格子也有欄位，順序預設是它自己的位置。
+export function toFields(content) {
+  const fields = { palette: content.palette };
+  for (const [name, , get] of scalars(WORDS[content.template])) fields[name] = get(content);
+  for (const i of range(L.features.rows)) {
+    const row = content.features.list[i];
+    Object.assign(fields, { [`features.${i}.title`]: row?.title ?? "", [`features.${i}.text`]: row?.text ?? "", [`features.${i}.order`]: String(i + 1) });
+  }
+  for (const i of range(L.items.rows)) {
+    const row = content.items.list[i];
+    Object.assign(fields, {
+      [`items.${i}.name`]: row?.name ?? "",
+      [`items.${i}.note`]: row?.note ?? "",
+      [`items.${i}.text`]: row?.text ?? "",
+      [`items.${i}.icon`]: row?.icon ?? "",
+      [`items.${i}.order`]: String(i + 1),
+    });
+    for (const t of range(L.items.tags)) fields[`items.${i}.tag.${t}`] = row?.tags[t] ?? "";
+  }
+  for (const i of range(L.info.rows)) {
+    const row = content.info[i];
+    Object.assign(fields, { [`info.${i}.label`]: row?.label ?? "", [`info.${i}.value`]: row?.value ?? "", [`info.${i}.order`]: String(i + 1) });
+  }
+  return fields;
+}
+
+// 依「排在第幾個」排序。兩列填了同一個數字時，往前搬的排前面、往後搬的排後面，沒動的在中間，
+// 所以只改一列的數字，那一列就會剛好落在那個位置。
+function arrange(rows) {
+  const moved = (row) => (row.order < row.slot + 1 ? 0 : row.order > row.slot + 1 ? 2 : 1);
+  return [...rows].sort((a, b) => a.order - b.order || moved(a) - moved(b) || a.slot - b.slot);
+}
+
+// 送出的表單 → { fields, errors, cleaned, content }。
+// - fields：客戶送來的字（原樣，只切到合理的長度），出錯時照樣放回表單。
+// - errors：{ 欄位名稱: 說明 }。有任何一個就不存檔，請客戶改：太長（說出上限與現在幾個字）、少了一定要有的、一列只填一半。
+// - cleaned：有欄位夾了看不見的字元或控制字元，已經拿掉（照樣存，但要告訴客戶）。
+// - content：組好的內容，交給 saveDraft()（它會再過 normalize()）。照片只從 source（表單畫出來時的那份內容）拿。
+export function parseFields(form, source) {
+  const fields = {};
+  const errors = {};
+  let cleaned = false;
+  const read = (name, max, label, multiline = false) => {
+    const raw = (form.get(name) ?? "").slice(0, 4000);
+    fields[name] = raw;
+    const tidy = text(raw, 4000, { multiline });
+    const plain = multiline
+      ? raw.replace(/\r\n?/g, "\n").replace(/[^\S\n]+/g, " ").replace(/ ?\n ?/g, "\n").replace(/\n{3,}/g, "\n\n").trim()
+      : raw.replace(/\s+/g, " ").trim();
+    if (tidy !== plain.normalize("NFC")) cleaned = true;
+    const length = [...tidy].length;
+    if (length > max) errors[name] = `${label}最多 ${max} 個字，現在是 ${length} 個字。請寫短一點。`;
+    return tidy;
+  };
+  const order = (name, slot, rows) => {
+    const raw = form.get(name) ?? "";
+    const value = /^\d$/.test(raw) && Number(raw) >= 1 && Number(raw) <= rows ? Number(raw) : slot + 1;
+    fields[name] = String(value);
+    return value;
+  };
+  const flag = (name) => {
+    const on = form.get(name) === "1";
+    if (on) fields[name] = "1";
+    return on;
+  };
+
+  const words = WORDS[source.template];
+  const value = {};
+  for (const [name, max, , label, multiline] of scalars(words)) value[name] = read(name, max, label, multiline);
+  if (!value.name) errors.name = "名稱一定要寫。";
+  if (!range(L.hero.lines).some((i) => value[`hero.headline.${i}`])) errors["hero.headline.0"] = "主標題至少要寫一行。";
+
+  const palettes = TEMPLATES[source.template].palettes;
+  const palette = palettes.includes(form.get("palette")) ? form.get("palette") : source.palette;
+  fields.palette = palette;
+
+  const features = [];
+  for (const slot of range(L.features.rows)) {
+    const label = `「${words.features}」第 ${slot + 1} 項`;
+    const row = { slot, title: read(`features.${slot}.title`, L.features.rowTitle, `${label}的標題`), text: read(`features.${slot}.text`, L.features.rowText, `${label}的說明`), order: order(`features.${slot}.order`, slot, L.features.rows) };
+    if (flag(`features.${slot}.remove`) || (!row.title && !row.text)) continue;
+    if (!row.title) errors[`features.${slot}.title`] = `${label}少了標題。標題和說明都要寫；不要這一項，就把兩格都清空。`;
+    if (!row.text) errors[`features.${slot}.text`] = `${label}少了說明。標題和說明都要寫；不要這一項，就把兩格都清空。`;
+    features.push(row);
+  }
+
+  const items = [];
+  for (const slot of range(L.items.rows)) {
+    const label = `「${words.items}」第 ${slot + 1} 項`;
+    const row = {
+      slot,
+      name: read(`items.${slot}.name`, L.items.name, `${label}的名稱`),
+      note: read(`items.${slot}.note`, L.items.note, `${label}的補充`),
+      text: read(`items.${slot}.text`, L.items.text, `${label}的說明`),
+      tags: range(L.items.tags).map((t) => read(`items.${slot}.tag.${t}`, L.items.tag, `${label}的標籤 ${t + 1}`)).filter(Boolean),
+      order: order(`items.${slot}.order`, slot, L.items.rows),
+      // 照片不看表單：這一格原本的品項有照片，就跟著它。
+      photo: source.items.list[slot]?.photo ?? "",
+    };
+    const icon = form.get(`items.${slot}.icon`) ?? "";
+    row.icon = ICONS.includes(icon) ? icon : "";
+    fields[`items.${slot}.icon`] = row.icon;
+    if (flag(`items.${slot}.remove`) || (!row.name && !row.note && !row.text && !row.tags.length)) continue;
+    if (!row.name) errors[`items.${slot}.name`] = `${label}少了名稱。不要這一項，就把這一項的每一格都清空。`;
+    items.push(row);
+  }
+
+  const info = [];
+  for (const slot of range(L.info.rows)) {
+    const label = `資訊第 ${slot + 1} 列`;
+    const row = { slot, label: read(`info.${slot}.label`, L.info.label, `${label}的項目`), value: read(`info.${slot}.value`, L.info.value, `${label}的內容`), order: order(`info.${slot}.order`, slot, L.info.rows) };
+    if (flag(`info.${slot}.remove`) || (!row.label && !row.value)) continue;
+    if (!row.label) errors[`info.${slot}.label`] = `${label}少了項目（例如「地址」）。兩格都要寫；不要這一列，就把兩格都清空。`;
+    if (!row.value) errors[`info.${slot}.value`] = `${label}少了內容。兩格都要寫；不要這一列，就把兩格都清空。`;
+    info.push(row);
+  }
+
+  const missing = source.missing.filter((_, index) => !flag(`missing.${index}.drop`));
+
+  const head = (block) => ({ eyebrow: value[`${block}.eyebrow`], title: value[`${block}.title`], lead: value[`${block}.lead`] });
+  const content = {
+    template: source.template,
+    palette,
+    name: value.name,
+    tagline: value.tagline,
+    hero: { eyebrow: value["hero.eyebrow"], headline: range(L.hero.lines).map((i) => value[`hero.headline.${i}`]).filter(Boolean), lead: value["hero.lead"] },
+    features: { ...head("features"), list: arrange(features).map((row) => ({ title: row.title, text: row.text })) },
+    items: { ...head("items"), list: arrange(items).map((row) => ({ name: row.name, icon: row.icon, note: row.note, text: row.text, tags: row.tags, photo: row.photo })) },
+    story: { eyebrow: value["story.eyebrow"], title: value["story.title"], quote: range(L.story.lines).map((i) => value[`story.quote.${i}`]).filter(Boolean), text: value["story.text"] },
+    info: arrange(info).map((row) => ({ label: row.label, value: row.value })),
+    contact: { title: value["contact.title"], text: value["contact.text"] },
+    photos: source.photos,
+    missing,
+  };
+  return { fields, errors, cleaned, content };
+}
+
+// ---------- 這次改了什麼 ----------
+
+const short = (value) => {
+  const flat = value.replace(/\s+/g, " ");
+  return [...flat].length > 48 ? `${[...flat].slice(0, 48).join("")}…` : flat;
+};
+const q = (value) => `「${short(value)}」`;
+
+function changed(label, before, after) {
+  if (before === after) return [];
+  if (!before) return [`加上${label}：${q(after)}`];
+  if (!after) return [`${label}清空了（原本是${q(before)}）`];
+  return [`${label}從${q(before)}改成${q(after)}`];
+}
+
+// 把舊的和新的清單配對：先配名稱一樣的；剩下的，位置一樣就當作同一項改了名稱；其餘是拿掉的與新加的。
+function match(olds, news, key) {
+  const taken = new Set();
+  const pairs = [];
+  olds.forEach((old, i) => {
+    const j = news.findIndex((entry, at) => !taken.has(at) && entry[key] === old[key]);
+    if (j >= 0) {
+      taken.add(j);
+      pairs.push([i, j]);
+    }
+  });
+  const same = new Set(pairs.map(([i]) => i));
+  const renamed = olds.map((_, i) => i).filter((i) => !same.has(i) && i < news.length && !taken.has(i));
+  for (const i of renamed) {
+    taken.add(i);
+    pairs.push([i, i]);
+  }
+  const kept = new Set(pairs.map(([i]) => i));
+  pairs.sort((a, b) => a[0] - b[0]);
+  return { pairs, removed: olds.filter((_, i) => !kept.has(i)), added: news.filter((_, j) => !taken.has(j)) };
+}
+
+function listChanges(key, keyLabel, fields, olds, news, gone = () => "") {
+  const kind = "";
+  const lines = [];
+  const { pairs, removed, added } = match(olds, news, key);
+  for (const row of removed) lines.push(`拿掉了${kind}${q(row[key])}${gone(row)}`);
+  for (const row of added) lines.push(`加了${kind}${q(row[key])}`);
+  for (const [i, j] of pairs) {
+    const [old, next] = [olds[i], news[j]];
+    if (old[key] !== next[key]) lines.push(`${kind}${q(old[key])}的${keyLabel}改成${q(next[key])}`);
+    for (const [field, label, show = (value) => value] of fields) lines.push(...changed(`${kind}${q(next[key])}的${label}`, show(old[field]), show(next[field])));
+  }
+  if (pairs.some(([, j], at) => at > 0 && j < pairs[at - 1][1])) lines.push(`順序換了，現在是：${news.map((row) => row[key]).join("、")}`);
+  return lines;
+}
+
+// 草稿和公開的那一版差在哪裡。回傳 [{ title, lines }]，只列有改的區塊；字都還沒經過 escape()。
+export function describeChanges(before, after) {
+  const words = WORDS[after.template];
+  const head = (block) => Object.entries(HEADS).flatMap(([key, label]) => changed(label, before[block][key], after[block][key]));
+  const groups = [
+    {
+      title: "基本資料",
+      lines: [
+        ...changed("名稱", before.name, after.name),
+        ...changed("一句話介紹", before.tagline, after.tagline),
+        ...(before.palette === after.palette ? [] : [`配色從「${PALETTES[before.palette]}」改成「${PALETTES[after.palette]}」`]),
+      ],
+    },
+    {
+      title: "第一個畫面",
+      lines: [
+        ...changed("主標題上面的小字", before.hero.eyebrow, after.hero.eyebrow),
+        ...changed("主標題", before.hero.headline.join("／"), after.hero.headline.join("／")),
+        ...changed("主標題下面的介紹", before.hero.lead, after.hero.lead),
+      ],
+    },
+    {
+      title: words.features,
+      lines: [...head("features"), ...listChanges("title", "標題", [["text", "說明"]], before.features.list, after.features.list)],
+    },
+    {
+      title: words.items,
+      lines: [
+        ...head("items"),
+        ...listChanges(
+          "name",
+          "名稱",
+          [
+            ["note", "補充"],
+            ["text", "說明"],
+            ["tags", "標籤", (tags) => tags.join("、")],
+            ["icon", "小圖示", (icon) => ICON_NAMES[icon] ?? ""],
+          ],
+          before.items.list,
+          after.items.list,
+          (row) => (row.photo ? "（它的照片也會一起從網站上拿掉）" : ""),
+        ),
+      ],
+    },
+    {
+      title: words.story,
+      lines: [
+        ...changed("標題上面的小字", before.story.eyebrow, after.story.eyebrow),
+        ...changed("標題", before.story.title, after.story.title),
+        ...(after.template === "portfolio" ? [] : changed("金句", before.story.quote.join("／"), after.story.quote.join("／"))),
+        ...changed("內文", before.story.text, after.story.text),
+      ],
+    },
+    {
+      title: words.contact,
+      lines: [
+        ...changed("標題", before.contact.title, after.contact.title),
+        ...changed("說明", before.contact.text, after.contact.text),
+        ...listChanges("label", "項目", [["value", "內容"]], before.info, after.info),
+      ],
+    },
+    {
+      title: "提醒清單",
+      lines: before.missing.filter((entry) => !after.missing.includes(entry)).map((entry) => `不再提醒${q(entry)}`),
+    },
+  ];
+  return groups.filter((group) => group.lines.length);
+}

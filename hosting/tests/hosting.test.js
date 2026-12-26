@@ -1594,7 +1594,7 @@ describe("照片：生成 → 上傳 → 客戶的網站", () => {
     assert.equal(srcs(await visit(site)).length, GALLERY_MAX);
   });
 
-  it("換掉封面：舊的那一張馬上拿不到（404），資料庫裡也刪了；新的那一張拿得到，瀏覽器最多留一天", async () => {
+  it("換掉封面：舊的那一張馬上拿不到（404），檔案留給「回到上一版」、下一次發布才刪；新的那一張拿得到，瀏覽器最多留一天", async () => {
     const site = await create({ prompt: PROMPTS.food });
     assert.equal((await upload(site, "hero", files.hero)).status, 303);
     const old = idOf(stored(site.slug).photos.hero);
@@ -1607,14 +1607,14 @@ describe("照片：生成 → 上傳 → 客戶的網站", () => {
     const now = idOf(stored(site.slug).photos.hero);
     assert.match(now, HEX);
     assert.notEqual(now, old);
-    // 舊的：網站上沒有、網址找不到、資料庫裡沒有。
+    // 舊的：網站上沒有、網址找不到。檔案還留著（上一版用得到），下一次發布才刪。
     const html = await visit(site);
     assert.deepEqual(srcs(part(html, "hero")), [`/_z/photo/${now}`]);
     assert.ok(!html.includes(old));
     const gone = await send(`${site.slug}.${BASE}`, `/_z/photo/${old}`);
     assert.equal(gone.status, 404);
     assert.doesNotMatch(gone.headers["content-type"], /^image\//);
-    assert.deepEqual(rows(site.slug), [now]);
+    assert.deepEqual(rows(site.slug), [now, old].sort());
     // 新的：拿得到，是第二張的內容（去掉附加資料後），標頭一樣固定。
     const photo = await send(`${site.slug}.${BASE}`, `/_z/photo/${now}`);
     assert.equal(photo.status, 200);
@@ -1626,9 +1626,15 @@ describe("照片：生成 → 上傳 → 客戶的網站", () => {
     assert.equal(photo.headers["cross-origin-resource-policy"], "same-origin");
     assert.ok(!has(photo.bytes, GPS_MARK));
     assert.ok(!photo.bytes.equals(before.bytes));
-    // 換掉的不算張數：完成頁說用了一張。
+    // 留著的都算張數：完成頁老實說留著兩張。
     const done = (await send(BASE, `/done/${site.slug}`, { headers: { cookie: site.cookie } })).text;
-    assert.match(done, /這個網站還可以再放 11 張/);
+    assert.match(done, /這個網站還可以再放 10 張/);
+    assert.match(done, /現在留著 2 張/);
+    // 再發布一次（放一張別的），最早那一張就不在「上一版」裡了，檔案跟著刪除。
+    assert.equal((await upload(site, "story", files.gallery)).status, 303);
+    assert.ok(!rows(site.slug).includes(old));
+    assert.equal(rows(site.slug).length, 2);
+    assert.match((await send(BASE, `/done/${site.slug}`, { headers: { cookie: site.cookie } })).text, /現在留著 2 張/);
   });
 
   it("拿掉上傳的照片：網站上沒有了、網址找不到；拿掉示意照片：之後再上傳別的位置也不會自己放回來", async () => {
@@ -1658,7 +1664,8 @@ describe("照片：生成 → 上傳 → 客戶的網站", () => {
     assert.ok(!section(html, "gallery"));
     assert.ok(!html.includes(gallery));
     assert.equal((await send(`${site.slug}.${BASE}`, `/_z/photo/${gallery}`)).status, 404);
-    assert.deepEqual(rows(site.slug), [item]);
+    // 檔案先留著（上一版用得到），下一次發布才刪。
+    assert.deepEqual(rows(site.slug), [gallery, item].sort());
     // 沒動到的那一張還在。
     assert.deepEqual(srcs(part(html, "items")), [`/_z/photo/${item}`]);
     assert.equal((await send(`${site.slug}.${BASE}`, `/_z/photo/${item}`)).status, 200);
@@ -1686,7 +1693,9 @@ describe("照片：生成 → 上傳 → 客戶的網站", () => {
     html = await visit(site);
     assert.deepEqual(srcs(part(html, "hero")), []);
     assert.ok(!html.includes("/_z/stock/food-1.jpg"));
-    assert.deepEqual(rows(site.slug), [idOf(last.photos.gallery[0])]);
+    // 剛拿掉的那一張還留著（上一版用得到），更早拿掉的已經刪了。
+    assert.deepEqual(rows(site.slug), [idOf(last.photos.gallery[0]), item].sort());
+    assert.ok(!rows(site.slug).includes(gallery));
     const after = (await send(BASE, `/done/${site.slug}`, { headers: { cookie: site.cookie } })).text;
     assert.equal(count(after, '<button type="submit">拿掉</button>'), 2);
     assert.ok(!after.includes('name="slot" value="hero"'));

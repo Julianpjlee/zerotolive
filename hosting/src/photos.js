@@ -3,14 +3,17 @@ import { readBytes, readForm } from "./http.js";
 import { inspect, PIXELS_MAX, SIDE_MAX, SIDE_MIN } from "./images.js";
 import { GALLERY_MAX, PHOTO_BODY_MAX, PHOTO_MAX, PHOTO_SHRINK_OVER, PHOTO_SHRINK_SIDE, PHOTOS_PER_SITE, PHOTOS_SITE_BYTES, PHOTOS_TOTAL_MAX } from "./limits.js";
 import { liveRow } from "./sites.js";
+import { NO_DRAFT, prune, publish, sweep } from "./versions.js";
 
 // 客戶的照片：收檔、檢查、存進 D1、發布成新的一版；拿掉照片；在客戶的網域把照片送出去。
 //
-// 規則：資料庫裡只留「現在公開的那一版用得到」的照片。
-// - 換掉或拿掉一張照片時，舊的那一筆在同一個交易裡刪除，所以它馬上不再公開，也不再佔張數與空間。
-// - 送出照片時（servePhoto）再檢查一次：代號不在公開那一版的內容裡，一律 404。
-// - 代價：舊的版本（site_versions 裡留著的）可能指著已經刪掉的照片。這是刻意的取捨——
-//   之後做「回到上一版」時，重新發布前要把找不到的照片代號清成空字串（那個位置就是沒有照片），不能把刪掉的照片救回來。
+// 規則（SQL 在 src/versions.js）：
+// - 資料庫裡留著的照片 = 公開的那一版、可以「回到上一版」的那一版、還沒發布的草稿，三份內容裡用到的。
+//   其餘的在同一個交易裡刪除。所以被換掉、拿掉的照片會多留一陣子（它還在上一版裡），
+//   等下一次發布把那一版擠掉才真的刪除；這段時間它仍然算在張數與空間裡。
+// - 公開的網址（servePhoto）只送公開那一版用到的：換掉、拿掉的照片馬上就是 404，就算檔案還留著。
+//   草稿用到的照片只從預覽的網址送（servePreviewPhoto）。
+// - 草稿開著的時候不能上傳或拿掉照片（PHOTO_ERRORS.draft）：先發布或放棄草稿。
 
 export const PHOTO_ID = /^[0-9a-f]{32}$/;
 
@@ -27,11 +30,12 @@ export const PHOTO_ERRORS = {
   dimensions: [400, `照片的寬和高都要在 ${SIDE_MIN} 到 ${SIDE_MAX} 像素之間，而且總共不超過 ${PIXELS_MAX / 10_000} 萬像素。請先縮小再試一次。`],
   slot: [400, "找不到要放照片的位置，請重新選一次。"],
   gallery: [409, `相簿最多 ${GALLERY_MAX} 張，已經滿了。請先拿掉一張。`],
-  full: [409, `這個網站已經放了 ${PHOTOS_PER_SITE} 張照片，不能再加了。請先拿掉一張，或換掉現有的照片。`],
-  heavy: [409, `這個網站的照片加起來最多 ${megabytes(PHOTOS_SITE_BYTES)}，再放這一張就超過了。請先把照片縮小，或拿掉一張再試一次。`],
+  full: [409, `這個網站最多留 ${PHOTOS_PER_SITE} 張照片（上一版用到的也算），已經滿了。請先拿掉一張再試一次。`],
+  heavy: [409, `這個網站的照片加起來最多 ${megabytes(PHOTOS_SITE_BYTES)}（上一版用到的也算），再放這一張就超過了。請先把照片縮小，或拿掉一張再試一次。`],
   total: [503, "現在放照片的空間滿了，暫時不能再放照片。"],
   busy: [503, "現在太忙了，請稍後再試一次。"],
   remove: [400, "找不到要拿掉的照片，可能已經拿掉或換過了。請重新整理這一頁再試一次。"],
+  draft: [409, "你有一份還沒發布的修改。請先發布或放棄那份修改，再來換照片。"],
 };
 
 // 內容裡用到的照片（封面、關於、相簿、每個品項），依畫面上的順序。
@@ -99,47 +103,24 @@ function newPhotoId() {
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-// 這個網站現在用了幾張、多少位元組（給完成頁顯示）。只算公開那一版用到的。
-export async function photoUsage(env, slug, content) {
-  const keep = new Set(uploadIds(content));
-  const { results } = await env.DB.prepare("SELECT id, size FROM photos WHERE slug = ?").bind(slug).all();
-  const used = results.filter((row) => keep.has(row.id));
-  return { count: used.length, bytes: used.reduce((sum, row) => sum + row.size, 0) };
+// 這個網站現在留著幾張、多少位元組（給完成頁顯示）。留著的照片全部都算：公開的那一版、上一版、草稿用到的。
+export async function photoUsage(env, slug) {
+  const row = await env.DB.prepare("SELECT COUNT(*) AS count, COALESCE(SUM(size), 0) AS bytes FROM photos WHERE slug = ?").bind(slug).first();
+  return { count: row.count, bytes: row.bytes };
 }
+
+const hasDraft = async (env, slug) => Boolean(await env.DB.prepare("SELECT 1 AS found FROM drafts WHERE slug = ?").bind(slug).first());
 
 // 「這個網站、代號在清單裡」的照片。清單用 JSON 陣列傳進去（json_each），一個參數就好。
 const KEPT = "slug = ?1 AND id IN (SELECT value FROM json_each(?2))";
 
-// 發布新的一版（?1 網站、?3 新內容、?4 時間、?5 我讀到的公開版本），只有在「公開的還是我剛剛讀到的那一版」時才做。
-// guard 是多加的條件（上傳時：照片真的寫進去了）。兩句要放在同一個 batch 裡、照這個順序。
-const publish = (env, slug, json, now, version, guard = "", extra = []) => [
-  env.DB.prepare(
-    `INSERT INTO site_versions (slug, version, content, created_at)
-     SELECT ?1, (SELECT MAX(version) + 1 FROM site_versions WHERE slug = ?1), ?2, ?3
-     WHERE (SELECT live_version FROM sites WHERE slug = ?1) = ?4${guard}`,
-  ).bind(slug, json, now, version, ...extra),
-  env.DB.prepare(
-    `UPDATE sites SET live_version = (SELECT MAX(version) FROM site_versions WHERE slug = ?1)
-     WHERE slug = ?1 AND live_version = ?4${guard}
-       AND (SELECT content FROM site_versions WHERE slug = ?1 AND version = (SELECT MAX(version) FROM site_versions WHERE slug = ?1)) = ?2`,
-  ).bind(slug, json, now, version, ...extra),
-];
-
-// 把公開那一版用不到的照片刪掉。條件寫在 SQL 裡：只有「現在公開的內容就是 json 這一份」時才刪，
-// 而 keep 正是從這一份內容算出來的，所以不管前面幾句有沒有成功、有沒有別的請求插進來，都不會刪到還在用的照片。
-const sweep = (env, slug, json, keep) =>
-  env.DB.prepare(
-    `DELETE FROM photos WHERE slug = ?1 AND id NOT IN (SELECT value FROM json_each(?2))
-       AND (SELECT v.content FROM sites s JOIN site_versions v ON v.slug = s.slug AND v.version = s.live_version WHERE s.slug = ?1) = ?3`,
-  ).bind(slug, JSON.stringify(keep), json);
-
-// 存照片並發布成新的一版。四句 SQL 放在同一個交易裡（D1 的 batch），而且條件都寫在 SQL 裡：
-// 1. 照片：只有在「公開的還是我剛剛讀到的那一版」「張數還沒滿」「這個網站的總量還沒滿」「全部網站的總量還沒滿」時才寫入。
-//    張數與總量只算「新的一版還用得到」的照片（被這一張換掉的不算，因為第 4 句會刪掉它），
-//    而且是在寫入的同一句裡算的，同時送很多張也不會超過上限。
-// 2. 新的一版：只有照片真的寫進去了才新增，版號是目前最大的加一。舊的版本都留著。
-// 3. 把公開的版本指到新的那一版，一樣只有照片寫進去了才做。
-// 4. 刪掉新的一版用不到的照片（被換掉的那一張）。
+// 存照片並發布成新的一版。SQL 放在同一個交易裡（D1 的 batch），而且條件都寫在 SQL 裡：
+// 1. 照片：只有在「公開的還是我剛剛讀到的那一版」「沒有草稿」「張數還沒滿」「這個網站的總量還沒滿」「全部網站的總量還沒滿」時才寫入。
+//    張數與總量算的是「發布之後還會留著」的照片：新的一版用到的，加上原本公開的那一版用到的（它會變成上一版）。
+//    更早的那一版在這一次就會被刪掉，不算。這是在寫入的同一句裡算的，同時送很多張也不會超過上限。
+// 2. 新的一版：只有照片真的寫進去了才新增，版號是目前最大的加一。
+// 3. 把公開的版本指到新的那一版，原本公開的變成上一版；一樣只有照片寫進去了才做。
+// 4. 刪掉多出來的版本（prune）與三份內容都用不到的照片（sweep）。
 // 第 1 句沒寫入時，重新讀一次內容再試（別的上傳剛好先發布了）；試幾次都不行就請客戶稍後再試。
 // 回傳 { id } 或 { error }。
 export async function savePhoto(env, slug, slot, image) {
@@ -147,11 +128,12 @@ export async function savePhoto(env, slug, slot, image) {
   for (let attempt = 0; attempt < 4; attempt += 1) {
     const live = await liveRow(env, slug);
     if (!live) return { error: "slot" };
+    if (await hasDraft(env, slug)) return { error: "draft" };
     const id = newPhotoId();
     const content = placePhoto(live.content, slot, id);
     if (typeof content === "string") return { error: content };
-    // 新的一版用到的照片：留下來的舊照片（others），加上這一張。
-    const others = JSON.stringify(uploadIds(content).filter((other) => other !== id));
+    // 發布之後還會留著的舊照片：新的一版與原本公開的那一版用到的（不含這一張）。
+    const others = JSON.stringify([...new Set([...uploadIds(content), ...uploadIds(live.content)])].filter((other) => other !== id));
     const usage = await env.DB.prepare(
       `SELECT (SELECT COUNT(*) FROM photos WHERE ${KEPT}) AS count,
               (SELECT COALESCE(SUM(size), 0) FROM photos WHERE ${KEPT}) AS bytes,
@@ -165,35 +147,37 @@ export async function savePhoto(env, slug, slot, image) {
 
     const now = Date.now();
     const json = JSON.stringify(content);
-    const stored = " AND EXISTS (SELECT 1 FROM photos WHERE id = ?5 AND slug = ?1)";
+    const stored = `${NO_DRAFT} AND EXISTS (SELECT 1 FROM photos WHERE id = ?5 AND slug = ?1)`;
     const [{ meta }] = await env.DB.batch([
       env.DB.prepare(
         `INSERT INTO photos (id, slug, content_type, size, width, height, created_at, bytes)
          SELECT ?3, ?1, ?4, ?5, ?6, ?7, ?8, ?9
-         WHERE (SELECT live_version FROM sites WHERE slug = ?1) = ?10
+         WHERE (SELECT live_version FROM sites WHERE slug = ?1) = ?10${NO_DRAFT}
            AND (SELECT COUNT(*) FROM photos WHERE ${KEPT}) < ?11
            AND (SELECT COALESCE(SUM(size), 0) FROM photos WHERE ${KEPT}) + ?5 <= ?12
            AND (SELECT COALESCE(SUM(size), 0) FROM photos) + ?5 <= ?13`,
       ).bind(slug, others, id, image.type, size, image.width, image.height, now, image.bytes, live.version, PHOTOS_PER_SITE, PHOTOS_SITE_BYTES, PHOTOS_TOTAL_MAX),
       ...publish(env, slug, json, now, live.version, stored, [id]),
-      sweep(env, slug, json, uploadIds(content)),
+      prune(env, slug),
+      sweep(env, slug),
     ]);
     if (meta.changes === 1) return { id };
   }
   return { error: "busy" };
 }
 
-// 拿掉一個位置的照片並發布成新的一版；那張照片（如果是上傳的）在同一個交易裡刪除，馬上不再公開。
+// 拿掉一個位置的照片並發布成新的一版。那張照片馬上不再公開；檔案留到「上一版」被擠掉的時候才刪除。
 // 回傳 {} 或 { error }。
 export async function dropPhoto(env, slug, slot, was) {
   for (let attempt = 0; attempt < 4; attempt += 1) {
     const live = await liveRow(env, slug);
     if (!live) return { error: "remove" };
+    if (await hasDraft(env, slug)) return { error: "draft" };
     const content = removePhoto(live.content, slot, was);
     if (typeof content === "string") return { error: content };
     const now = Date.now();
     const json = JSON.stringify(content);
-    const [{ meta }] = await env.DB.batch([...publish(env, slug, json, now, live.version), sweep(env, slug, json, uploadIds(content))]);
+    const [, { meta }] = await env.DB.batch([...publish(env, slug, json, now, live.version, NO_DRAFT), prune(env, slug), sweep(env, slug)]);
     if (meta.changes === 1) return {};
   }
   return { error: "busy" };
@@ -253,9 +237,7 @@ export async function receiveRemoval(request, env, slug) {
 //   我們自己不把照片放進 Cloudflare 的快取（不用 caches.default）；Worker 產生的回應預設也不會被節點快取，
 //   所以拿掉之後，下一個請求就是 404。之後如果要加節點快取，時間不可以超過這裡的 max-age，而且拿掉照片時要清掉。
 export const PHOTO_CACHE = "public, max-age=86400";
-export async function servePhoto(env, slug, id) {
-  const live = await liveRow(env, slug);
-  if (!live || !uploadIds(live.content).includes(id)) return null;
+async function photoResponse(env, slug, id, extra) {
   const row = await env.DB.prepare("SELECT content_type, bytes FROM photos WHERE id = ? AND slug = ?").bind(id, slug).first();
   if (!row) return null;
   const bytes = row.bytes instanceof ArrayBuffer ? new Uint8Array(row.bytes) : Uint8Array.from(row.bytes);
@@ -267,9 +249,21 @@ export async function servePhoto(env, slug, id) {
       "content-security-policy": "default-src 'none'",
       "cross-origin-resource-policy": "same-origin",
       "content-disposition": "inline",
-      "cache-control": PHOTO_CACHE,
+      ...extra,
     },
   });
+}
+
+export async function servePhoto(env, slug, id) {
+  const live = await liveRow(env, slug);
+  if (!live || !uploadIds(live.content).includes(id)) return null;
+  return photoResponse(env, slug, id, { "cache-control": PHOTO_CACHE });
+}
+
+// 預覽頁用的照片：只送「這份草稿用到的」，而且呼叫前已經確認過預覽的鑰匙。不留快取、不給搜尋引擎。
+export async function servePreviewPhoto(env, slug, id, content) {
+  if (!uploadIds(content).includes(id)) return null;
+  return photoResponse(env, slug, id, { "cache-control": "no-store", "x-robots-tag": "noindex, nofollow" });
 }
 
 // 完成頁的小腳本（/_z/upload.js，只有後台的網域有，客戶的網站沒有任何腳本）。
