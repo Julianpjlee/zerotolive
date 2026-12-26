@@ -1,7 +1,7 @@
 import { generateWithAI } from "./ai.js";
 import { normalize, TEMPLATES } from "./content.js";
 import { STOCK } from "./stock.js";
-import { pickStyle, STYLES } from "./styles.js";
+import { compose, defaultLook, valid } from "./look.js";
 
 // 把客戶的一兩句話變成整個網站的內容。
 //
@@ -228,11 +228,15 @@ export async function generate(env, { prompt, contact = "", address = "", hours 
   const kept = normalize({ name: "x", hero: { headline: ["x"] }, info })?.info ?? [];
   info = [...kept.slice(0, Math.max(0, INFO_MAX - own.length)), ...own];
   const photos = defaultPhotos(template);
-  // 風格與配色由客戶自己寫的那段話決定（pickStyle()：對到提示字，或那段話算出來的固定數字），不是範例或 AI 選的。
-  // AI 選的配色剛好是這個風格的才留著。
-  const look = pickStyle(template, prompt);
-  const palette = source === "ai" && STYLES[look.style].palettes.includes(content.palette) ? content.palette : look.palette;
-  return { content: normalize({ ...content, style: look.style, palette, info, missing, photos }), simulated: source !== "ai", source, ...extra };
+  // 樣子與配色由客戶自己寫的那段話決定（compose()：話裡的提示字加上那段話算出來的固定數字），不是範例或 AI 選的；
+  // 也看這份內容有什麼（封面有沒有照片、品項有幾個），需要它的排法在不夠的時候不會被選到。
+  // AI 選的配色和這個樣子搭得起來才留著。
+  const count = Array.isArray(content.items?.list) ? content.items.list.length : 0;
+  const picked = compose(template, prompt, { photo: Boolean(photos.hero), items: count });
+  // （AI 沒選或選了不在清單上的，normalize() 會給它這個版型的預設配色：那不算它選的。）
+  const chose = source === "ai" && content.palette !== defaultLook(template).palette && valid(template, picked.look, content.palette);
+  const palette = chose ? content.palette : picked.palette;
+  return { content: normalize({ ...content, look: picked.look, palette, info, missing, photos }), simulated: source !== "ai", source, ...extra };
 }
 
 export const samples = () => SAMPLES.map(({ content }) => normalize(content));

@@ -8,14 +8,14 @@ import { readCookie, readFlash, readForm, redirect, sameOrigin, spendFlash } fro
 import { CONTACT_MAX, EXTRA_MAX, PROMPT_MAX } from "./limits.js";
 import * as pages from "./pages.js";
 import { PHOTO_ERRORS, PHOTO_ID, photoUsage, receivePhoto, receiveRemoval, servePhoto, UPLOAD_JS } from "./photos.js";
-import { siteCss } from "./site-css.js";
+import { siteCssFor } from "./site-css.js";
 import { createSite, liveSite, ownsSite, SLUG } from "./sites.js";
 
 const PREVIEW_PATH = /^\/_z\/preview\/([0-9a-f]{64})(?:\/photo\/([0-9a-f]{32}))?$/;
 
-const css = (body) =>
+const css = (body, cache = "public, max-age=300") =>
   new Response(body, {
-    headers: { "content-type": "text/css; charset=utf-8", "cache-control": "public, max-age=300", "x-content-type-options": "nosniff" },
+    headers: { "content-type": "text/css; charset=utf-8", "cache-control": cache, "x-content-type-options": "nosniff" },
   });
 
 // 完成頁的小腳本。只有後台的網域送，客戶的網站拿不到。
@@ -70,11 +70,10 @@ export default {
     const method = request.method === "HEAD" ? "GET" : request.method;
 
     if (pathname === "/_z/style.css") return css(STYLE + STYLE_EXTRA + STYLE_TODO + pages.STYLE_PHOTO + STYLE_EDIT);
-    // 客戶網站的樣式一個風格一份：/_z/site-<風格>.css。網址跟著風格走，所以網站換了風格，瀏覽器不會拿快取裡舊風格的那一份。
-    const sheet = /^\/_z\/site-([a-z]+)\.css$/.exec(pathname);
-    if (sheet) {
-      const body = siteCss(sheet[1]);
-      return body === null ? pages.notFound() : css(body);
+    // 客戶網站的樣式：/_z/site-<樣子的代號>.<雜湊>.css，只靠網址就算得出來（src/site-css.js）。不合規的代號是 404。
+    if (pathname.startsWith("/_z/site-")) {
+      const sheet = siteCssFor(pathname);
+      return sheet ? css(sheet.css, sheet.fresh ? "public, max-age=31536000, immutable" : "public, max-age=300") : pages.notFound();
     }
 
     if (host !== base) {

@@ -20,12 +20,13 @@ import {
   RAW_MAX,
   systemPrompt,
 } from "../src/ai.js";
-import { normalize, TEMPLATES } from "../src/content.js";
+import { normalize, palettesOf, TEMPLATES } from "../src/content.js";
 import { fallback, generate, INFO_MAX, RULES, samples } from "../src/generate.js";
 import { contactLike, makeSource, simplifiedChars, violations } from "../src/grounding.js";
 import { ICONS } from "../src/icons.js";
 import { STOCK } from "../src/stock.js";
-import { PALETTES, pickStyle, STYLES } from "../src/styles.js";
+import { compose } from "../src/look.js";
+import { PALETTE_IDS } from "../src/palettes.js";
 
 // 假的 Workers AI：replies 依序回應，每一項可以是字串、物件、Error，或 (model, input) => 其中一種。
 function fakeAI(...replies) {
@@ -200,7 +201,7 @@ describe("generate()：有 env.AI 時呼叫 AI", () => {
     assert.equal(AI.calls.length, 2);
     assert.deepEqual(AI.calls.map(({ model }) => model), [MODELS.primary.id, MODELS.fallback.id]);
     assert.deepEqual([result.source, result.simulated, result.reason], ["fallback", true, "invalid"]);
-    assert.deepEqual(result.content, normalize({ ...fallback(PROMPT), ...pickStyle("service", PROMPT), info: [{ label: "聯絡方式", value: "0912-345-678" }], missing: fallback(PROMPT).missing, photos: { hero: "stock:service-1", story: "stock:service-2" } }));
+    assert.deepEqual(result.content, normalize({ ...fallback(PROMPT), ...compose("service", PROMPT, { photo: true, items: 0 }), info: [{ label: "聯絡方式", value: "0912-345-678" }], missing: fallback(PROMPT).missing, photos: { hero: "stock:service-1", story: "stock:service-2" } }));
     // 範例（小巷咖啡）絕對不會出現在 AI 那條路。
     assert.ok(!JSON.stringify(result.content).includes("小巷咖啡"));
 
@@ -384,7 +385,7 @@ describe("不相信模型：客戶沒寫過的事實都拿掉", () => {
       extra: "不認得的欄位",
     });
     assert.equal(content.template, "service");
-    assert.deepEqual([content.style, content.palette], Object.values(pickStyle("service", PROMPT)));
+    assert.deepEqual({ look: content.look, palette: content.palette }, compose("service", PROMPT, { photo: Boolean(content.photos.hero), items: content.items.list.length }));
     // 名稱夾了別的字，對不到客戶寫的話，改用第一句。
     assert.equal(content.name, "阿明雞排");
     assert.deepEqual(content.photos, { hero: "stock:service-1", story: "stock:service-2", gallery: [] });
@@ -523,7 +524,8 @@ describe("generate()：預設的示意照片與模擬", () => {
     const [sample] = samples();
     const { content, simulated, source, reason, ai } = await generate({}, { prompt: "巷子裡的咖啡店", contact: "" });
     assert.deepEqual([simulated, source, reason, ai], [true, "sample", undefined, undefined]);
-    assert.deepEqual({ ...content, photos: sample.photos, missing: sample.missing }, sample);
+    assert.deepEqual({ ...content, photos: sample.photos, missing: sample.missing, look: sample.look, palette: sample.palette }, sample);
+    assert.deepEqual({ look: content.look, palette: content.palette }, compose("food", "巷子裡的咖啡店", { photo: true, items: sample.items.list.length }));
     assert.deepEqual(content.missing, ["聯絡方式（電話、LINE 或 IG）", ...sample.missing]);
     assert.deepEqual(await generate(undefined, { prompt: "巷子裡的咖啡店" }), await generate({}, { prompt: "巷子裡的咖啡店" }));
   });
@@ -550,9 +552,9 @@ describe("proposeEdit()：用一句話修改網站", () => {
     // 請求：系統提示有規則與這個版型的配色，user 訊息有目前的內容與客戶的話。
     const { input, model } = result.AI.calls[0];
     assert.equal(model, MODELS.primary.id);
-    assert.ok(input.messages[0].content.includes(RULES[0]) && input.messages[0].content.includes(`P 只能是：${STYLES[before.style].palettes.join("、")}。`));
-    // 別的風格、別的版型的配色不在裡面。
-    for (const other of Object.keys(PALETTES).filter((name) => !STYLES[before.style].palettes.includes(name))) assert.ok(!input.messages[0].content.includes(other), other);
+    assert.ok(input.messages[0].content.includes(RULES[0]) && input.messages[0].content.includes(`P 只能是：${palettesOf(before).join("、")}。`));
+    // 和現在這個樣子搭不起來的配色不在裡面。
+    for (const other of PALETTE_IDS.filter((name) => !palettesOf(before).includes(name))) assert.ok(!input.messages[0].content.includes(other), other);
     assert.ok(input.messages[1].content.includes("小巷咖啡") && input.messages[1].content.includes("配色換成綠色"));
     assert.equal(editSystemPrompt("service").includes(TEMPLATES.service.palettes.join("、")), true);
   });
@@ -655,7 +657,7 @@ describe("proposeEdit()：用一句話修改網站", () => {
       { op: "set", field: "photos.hero", value: "stock:food-2" },
       { op: "set", field: "__proto__.x", value: "1" },
       { op: "set", field: "hero", value: "x" },
-      { op: "palette", value: "ember" },
+      { op: "palette", value: "blueprint" },
       { op: "html", value: "<script>" },
       { op: "item.set", name: "司康", field: "photo", value: `upload:${"b".repeat(32)}` },
       { op: "item.set", name: "司康", field: "icon", value: "nope" },

@@ -1,20 +1,21 @@
 import { ICONS } from "./icons.js";
 import { STOCK } from "./stock.js";
-import { defaultStyle, STYLES, stylesOf } from "./styles.js";
+import { palettesFor, settle } from "./look.js";
+import { PALETTE_IDS } from "./palettes.js";
 
 // 網站內容的格式。不管內容是 AI 寫的還是客戶改的，都先經過 normalize()：
 // 只留認得的欄位、限制長度與數量、版型與配色只能從清單裡選。版面永遠由我們決定。
 
-// 版型決定「有哪幾區、各叫什麼」；長相由風格決定（src/styles.js）。每個版型有幾個風格，每個風格有自己的配色。
-// palettes：這個版型底下所有風格的配色（給 AI 的格式說明用）；某一份內容能用的配色只有它那個風格的（palettesOf()）。
-const template = (id, label) => ({ label, styles: stylesOf(id), palettes: stylesOf(id).flatMap((style) => STYLES[style].palettes) });
+// 版型決定「有哪幾區、各叫什麼」；長相是「樣子」（look，src/look.js：十一個軸各選一個）加上配色（src/palettes.js）。
+// palettes：全部的配色名稱（給 AI 的格式說明用）；某一份內容能用的配色要看它的樣子（palettesOf()）。
+const template = (label) => ({ label, palettes: PALETTE_IDS });
 export const TEMPLATES = {
-  food: template("food", "餐飲"),
-  service: template("service", "服務業"),
-  portfolio: template("portfolio", "個人作品"),
+  food: template("餐飲"),
+  service: template("服務業"),
+  portfolio: template("個人作品"),
 };
-// 這份內容可以選的配色：它那個風格的清單。
-export const palettesOf = (content) => STYLES[content.style].palettes;
+// 這份內容可以選的配色：和它的樣子搭得起來的那些。
+export const palettesOf = (content) => palettesFor(content.template, content.look);
 
 // 去掉控制字元與看不見的字元，避免用來偽裝內容或把版面撐壞：
 // - 控制字元（含 C1）、落單的代理字元。
@@ -78,10 +79,9 @@ const L = LIMITS;
 export function normalize(raw) {
   const input = object(raw);
   const template = pick(input.template, Object.keys(TEMPLATES), "service");
-  // 風格只能是這個版型的其中一個。加風格以前存的內容沒有這一欄，用這個版型的第一個；
-  // 配色不是這個風格的（包含以前的配色名稱），就用這個風格的第一個。
-  const style = pick(input.style, TEMPLATES[template].styles, defaultStyle(template));
-  const palettes = STYLES[style].palettes;
+  // 樣子（look）與配色：每一軸只能是清單裡的名稱，而且整組要符合搭配規則；不合的換成最接近而且合規的（settle()）。
+  // 加「樣子」以前存的內容只有 style（七種舊風格之一）與 palette：對應到那個風格的樣子；更舊的兩個都沒有，用這個版型的預設。
+  const { look, palette } = settle(template, input);
   const hero = object(input.hero);
   const features = object(input.features);
   const items = object(input.items);
@@ -91,8 +91,8 @@ export function normalize(raw) {
 
   const content = {
     template,
-    style,
-    palette: pick(input.palette, palettes, palettes[0]),
+    look,
+    palette,
     name: text(input.name, L.name),
     tagline: text(input.tagline, L.tagline),
     hero: { eyebrow: text(hero.eyebrow, L.hero.eyebrow), // 主標題由寫的人決定在哪裡換行（最多三行），中文自動換行常常斷在奇怪的地方。

@@ -1,12 +1,13 @@
 import { LIMITS, TEMPLATES, text } from "./content.js";
 import { ICONS } from "./icons.js";
-import { PALETTES as PALETTE_DATA, STYLES } from "./styles.js";
+import { alternatives, AXES, describe, hash, palettesFor, shapeKey } from "./look.js";
+import { KIND_LABELS, PALETTES as PALETTE_DATA } from "./palettes.js";
 
 // 修改網站的表單：內容 ↔ 表單欄位，以及「這次改了什麼」的清單。都是純函式，不碰資料庫。
 //
 // 表單沒有任何照片的欄位。品項的照片跟著「第幾格」走：第 N 格原本是哪個品項，它的照片就留在那一格，
 // 換順序時一起移動（parseFields() 從原本的內容拿，不看表單）；saveDraft() 會再檢查一次。
-// 表單欄位的名稱：name、tagline、style、palette、hero.*、features.*、features.<格>.*、items.*、items.<格>.*、
+// 表單欄位的名稱：name、tagline、look、palette.<格>、hero.*、features.*、features.<格>.*、items.*、items.<格>.*、
 // story.*、contact.*、info.<格>.*、missing.<格>.drop、basis。
 // 資訊列的「項目」是下拉選單（info.<格>.label：INFO_LABELS 其中一個，或 "custom"），選「自己寫」時才看 info.<格>.custom。
 
@@ -19,7 +20,7 @@ export const WORDS = {
   portfolio: { features: "合作方式", items: "接案項目", story: "關於我", contact: "聯絡" },
 };
 
-// 配色給客戶看的名稱（資料在 src/styles.js）。
+// 配色給客戶看的名稱（資料在 src/palettes.js）。
 export const PALETTES = Object.fromEntries(Object.entries(PALETTE_DATA).map(([name, { label }]) => [name, label]));
 
 export const ICON_NAMES = {
@@ -67,12 +68,52 @@ const scalars = (words) => [
   ["contact.text", L.contact.text, (c) => c.contact.text, `「${words.contact}」的說明`],
 ];
 
+// 「換一個樣子」可以選的幾個：現在的樣子，加上替這個網站準備好的六個（src/look.js 的 alternatives()，只跟版型與名稱有關，
+// 所以每次打開看到的都是同一批）。每一個都是合規的整組搭配，客戶不用自己一軸一軸選。
+// 回傳 [{ slot, key, look, palette, now, title, sub, palettes }]：
+// - slot：配色那一組欄位的名稱（palette.<slot>）："now" 是現在的樣子，其餘是 a–f。現在的樣子剛好是準備好的其中一個時，就用它的那一格。
+// - palette：這個樣子預設的配色（現在的樣子就是現在的配色）；palettes：可以改選的幾個（都和這個樣子搭得起來）。
+const PALETTE_CHOICES = 6;
+export function lookChoices(source) {
+  const { template } = source;
+  const own = shapeKey(template, source.look);
+  const ready = alternatives(template, `${template}｜${source.name}`, 6).map((entry, index) => ({ ...entry, slot: "abcdef"[index], key: shapeKey(template, entry.look) }));
+  const list = ready.some((entry) => entry.key === own) ? ready : [{ look: source.look, palette: source.palette, slot: "now", key: own }, ...ready];
+  return list.map((entry) => {
+    const now = entry.key === own;
+    const palette = now ? source.palette : entry.palette;
+    // 可以改選的配色：預設的那個，再加上幾個搭得起來的；淺色、深色、鮮豔的盡量都有。順序固定（跟著樣子算）。
+    const rest = palettesFor(template, entry.look)
+      .filter((id) => id !== palette)
+      .sort((a, b) => hash(`${entry.key}${a}`) - hash(`${entry.key}${b}`));
+    const kinds = [...new Set(rest.map((id) => PALETTE_DATA[id].kind))];
+    const spread = [];
+    for (let round = 0; spread.length < Math.min(rest.length, PALETTE_CHOICES - 1); round += 1) {
+      const kind = kinds[round % kinds.length];
+      const next = rest.find((id) => PALETTE_DATA[id].kind === kind && !spread.includes(id));
+      if (next) spread.push(next);
+    }
+    return {
+      slot: entry.slot,
+      key: entry.key,
+      look: entry.look,
+      palette,
+      now,
+      title: `${AXES.hero[entry.look.hero].label}、${AXES.items[entry.look.items].label}`,
+      sub: [KIND_LABELS[PALETTE_DATA[palette].kind], AXES.type[entry.look.type].label, AXES.detail[entry.look.detail].label].join("・"),
+      palettes: [palette, ...spread],
+    };
+  });
+}
+
 // 「排在第幾個」預設的值：已經有內容的格子是它自己的位置；空的格子（新加的）排在最後面。
 const place = (slot, count) => String(Math.min(slot, count) + 1);
 
 // 內容 → 表單欄位（全部是字串）。空的格子也有欄位，順序預設見 place()。
 export function toFields(content) {
-  const fields = { style: content.style, palette: content.palette };
+  const choices = lookChoices(content);
+  const fields = { look: choices.find((choice) => choice.now).key };
+  for (const choice of choices) fields[`palette.${choice.slot}`] = choice.palette;
   for (const [name, , get] of scalars(WORDS[content.template])) fields[name] = get(content);
   for (const i of range(L.features.rows)) {
     const row = content.features.list[i];
@@ -149,13 +190,17 @@ export function parseFields(form, source) {
   if (!value.name) errors.name = "名稱一定要寫。";
   if (!range(L.hero.lines).some((i) => value[`hero.headline.${i}`])) errors["hero.headline.0"] = "主標題至少要寫一行。";
 
-  // 風格：只能是這個版型的其中一個，其他的值當作沒換。
-  // 配色：要是「選到的那個風格」的配色。換了風格而配色還是舊風格的（或沒選），就用新風格的第一個配色。
-  const style = TEMPLATES[source.template].styles.includes(form.get("style")) ? form.get("style") : source.style;
-  fields.style = style;
-  const palettes = STYLES[style].palettes;
-  const palette = palettes.includes(form.get("palette")) ? form.get("palette") : style === source.style ? source.palette : palettes[0];
-  fields.palette = palette;
+  // 樣子：只能是表單上那幾個（現在的，加上準備好的六個），其他的值當作沒換。
+  // 配色：看「選到的那個樣子」底下選了哪一個，而且要是那一組裡有的；不然用那個樣子預設的配色。
+  const choices = lookChoices(source);
+  for (const choice of choices) {
+    const picked = form.get(`palette.${choice.slot}`);
+    fields[`palette.${choice.slot}`] = choice.palettes.includes(picked) ? picked : choice.palette;
+  }
+  const chosen = choices.find((choice) => choice.key === form.get("look")) ?? choices.find((choice) => choice.now);
+  fields.look = chosen.key;
+  const look = chosen.look;
+  const palette = fields[`palette.${chosen.slot}`];
 
   const features = [];
   for (const slot of range(L.features.rows)) {
@@ -210,7 +255,7 @@ export function parseFields(form, source) {
   const head = (block) => ({ eyebrow: value[`${block}.eyebrow`], title: value[`${block}.title`], lead: value[`${block}.lead`] });
   const content = {
     template: source.template,
-    style,
+    look,
     palette,
     name: value.name,
     tagline: value.tagline,
@@ -308,7 +353,9 @@ export function describeChanges(before, after) {
       lines: [
         ...changed("名稱", before.name, after.name),
         ...changed("一句話介紹", before.tagline, after.tagline),
-        ...(before.style === after.style ? [] : [`整個網站的風格從「${STYLES[before.style].label}」換成「${STYLES[after.style].label}」：版面、字體和照片的排法都會不一樣，內容不變`]),
+        ...(shapeKey(before.template, before.look) === shapeKey(after.template, after.look)
+          ? []
+          : [`整個網站換一個樣子：從「${describe(before.look, before.palette)}」換成「${describe(after.look, after.palette)}」。版面、字體和照片的排法都會不一樣，內容不變`]),
         ...(before.palette === after.palette ? [] : [`配色從「${PALETTES[before.palette]}」改成「${PALETTES[after.palette]}」`]),
       ],
     },

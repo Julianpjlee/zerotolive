@@ -3,7 +3,9 @@ import { when } from "./edit-pages.js";
 import { escape, page } from "./html.js";
 import { CONTACT_MAX, EXTRA_MAX, GALLERY_MAX, PHOTO_MAX, PHOTOS_PER_SITE, PHOTOS_SITE_BYTES, PROMPT_MAX } from "./limits.js";
 import { photoSlots } from "./photos.js";
-import { STYLES, THEME } from "./styles.js";
+import { describe } from "./look.js";
+import { THEME } from "./palettes.js";
+import { siteCssPath } from "./site-css.js";
 import { siteBody } from "./site-html.js";
 import { STOCK } from "./stock.js";
 
@@ -203,7 +205,7 @@ export function donePage({ content, url, note = "", simulated = false, owner = f
     body: `<main>
 <h1>網站上線了</h1>
 ${which ? `<p class="note small">${NOTES[which]}</p>` : ""}
-<p class="muted">「${escape(content.name)}」的網站做好了（${TEMPLATES[content.template].label}版型，「${STYLES[content.style].label}」風格）。網址在下面，現在就能打開，也可以直接傳給別人。</p>
+<p class="muted">「${escape(content.name)}」的網站做好了（${TEMPLATES[content.template].label}版型，樣子是「${describe(content.look, content.palette)}」）。網址在下面，現在就能打開，也可以直接傳給別人。</p>
 ${owner && Object.hasOwn(DID, did) ? `<p class="notice did" role="status">${DID[did]}</p>` : ""}
 <a class="address" href="${escape(url)}">${escape(url)}</a>
 <a class="button" href="${escape(url)}">打開我的網站</a>
@@ -240,7 +242,7 @@ export function sitePage(content, home) {
   ]
     .filter(Boolean)
     .join("\n");
-  return page({ site: content.style, title, description, head, body: siteBody(content, home) });
+  return page({ site: { type: content.look.type, css: siteCssPath(content) }, title, description, head, body: siteBody(content, home) });
 }
 
 // 草稿的預覽：和公開的網站用同一個 siteBody()，只多一條「預覽，還沒發布」。放在客戶自己的網域、猜不到的網址上。
@@ -251,7 +253,7 @@ export function sitePage(content, home) {
 export function previewPage(content, home, { slug, token }) {
   const title = escape(content.tagline ? `${content.name}｜${content.tagline}` : content.name);
   const response = page({
-    site: content.style,
+    site: { type: content.look.type, css: siteCssPath(content) },
     title: `預覽｜${title}`,
     head: `<meta name="robots" content="noindex, nofollow">\n<meta name="theme-color" content="${THEME[content.palette].brand}">`,
     body: `${siteBody(content, home, { photoBase: `/_z/preview/${token}/photo/` })}

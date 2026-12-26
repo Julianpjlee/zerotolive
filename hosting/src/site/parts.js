@@ -2,8 +2,8 @@ import { escape } from "../html.js";
 import { icon } from "../icons.js";
 import { STOCK } from "../stock.js";
 
-// 每個風格（src/site/<風格>.js）共用的零件：文字一律在這裡經過 escape()，照片與連結的網址只在這裡組。
-// 風格只決定「怎麼排」，不可以自己組 src、href，也不可以自己把客戶的字放進 HTML——一律用這裡的函式。
+// 每個區塊的排法（src/site/<軸>.js）共用的零件：文字一律在這裡經過 escape()，照片與連結的網址只在這裡組。
+// 排法只決定「怎麼排」，不可以自己組 src、href，也不可以自己把客戶的字放進 HTML——一律用這裡的函式。
 // class 名稱只從程式裡寫死的字串組出來，不會放進任何客戶的字。
 
 export const first = (value) => escape([...value][0] ?? "");
@@ -115,7 +115,7 @@ export const contactLink = (row) => {
 };
 
 
-// ---------- 各風格共用的小零件（回傳的都是已經 escape 過的 HTML）----------
+// ---------- 各排法共用的小零件（回傳的都是已經 escape 過的 HTML）----------
 
 export const e = escape;
 export { icon };

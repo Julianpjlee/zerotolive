@@ -1,46 +1,47 @@
-import { STYLES } from "./styles.js";
-import { MODULES } from "./site-html.js";
+import { hash, lookKey, parseKey } from "./look.js";
+import { paletteCss, SURFACE_CSS } from "./palettes.js";
+import { PARTS } from "./site-html.js";
+import { BASE, DETAIL_CSS, PHOTO_CSS, TYPE_CSS } from "./site/base.js";
 
-// 每個配色的品牌色在 src/styles.js（THEME）；這裡照樣匯出，舊的 import 不用改。
-export { THEME } from "./styles.js";
+// 每個配色的品牌色在 src/palettes.js（THEME）；這裡照樣匯出，舊的 import 不用改。
+export { THEME } from "./palettes.js";
 
-// 每個風格共用的底：歸零、照片的外框、「示意圖」標籤、預覽的橫條。其餘的樣式都在各風格自己的檔案裡。
-// 基本的歸零樣式用 :where(.site)，權重是 0，後面單一 class 的 margin、padding 才蓋得過去。
-const BASE = `
-*,*::before,*::after{box-sizing:border-box}
-html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
-body{margin:0}
-.site{--sys:system-ui,-apple-system,"PingFang TC","Noto Sans TC","Noto Sans CJK TC","Microsoft JhengHei",sans-serif;font-family:var(--sys);line-height:1.8;font-size:1rem;-webkit-font-smoothing:antialiased;overflow-x:clip;display:flex;flex-direction:column;min-height:100vh}
-.site main{flex:1 0 auto}
-:where(.site) :is(h1,h2,h3,p,ol,ul,dl,dd,dt,figure){margin:0;padding:0}
-:where(.site) :is(ol,ul){list-style:none}
-:where(.site) a{color:inherit}
-:where(.site) p{text-wrap:pretty}
-:where(.site) :is(h1,h2,h3,p,li,dd,dt,a){overflow-wrap:anywhere}
-:where(.site) :is(h1,h2,h3){line-height:1.3;text-wrap:balance}
-:where(.site) h1 span,:where(.site) .quote span{display:block}
-:where(.site) section{scroll-margin-top:1.5rem}
-.site a:focus-visible{outline:3px solid var(--ring,currentColor);outline-offset:3px}
-.wrap{width:100%;max-width:72rem;margin:0 auto;padding:0 1.5rem}
-.icon{display:block;width:100%;height:100%}
-.photo{position:relative;display:block;width:100%;overflow:hidden;isolation:isolate}
-.photo img{position:absolute;inset:0;display:block;width:100%;height:100%;object-fit:cover;object-position:50% 40%;font-size:.75rem}
-.stock-tag{position:absolute;right:.625rem;bottom:.625rem;z-index:2;padding:.125rem .5625rem;border-radius:999px;background:rgba(18,18,18,.66);border:1px solid rgba(255,255,255,.55);color:#fff;font-family:var(--sys);font-size:.75rem;font-weight:600;line-height:1.6;letter-spacing:.12em;white-space:nowrap;writing-mode:horizontal-tb}
-.tags{display:flex;flex-wrap:wrap;gap:.375rem}
-.credit{font-size:.8125rem}
-@media (max-width:40rem){.wrap{padding:0 1.25rem}}
-@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}.site *{transition:none!important;animation:none!important}}
-.preview-bar{position:sticky;bottom:0;z-index:20;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.5rem 1.25rem;padding:.75rem 1.25rem;background:#fef3c7;color:#451a03;border-top:2px solid #b45309;font-family:system-ui,-apple-system,"Noto Sans TC","PingFang TC","Microsoft JhengHei",sans-serif;font-size:.9375rem;line-height:1.5}
-.preview-bar p{margin:0}
-.preview-bar strong{display:inline-block;margin-right:.75rem;font-size:1.0625rem}
-.preview-bar a{flex:none;display:inline-flex;align-items:center;min-height:2.75rem;padding:.5rem 1.125rem;border-radius:999px;background:#451a03;color:#fff;font-weight:700;text-decoration:none}
-.preview-bar a:focus-visible{outline:3px solid #b45309;outline-offset:2px}
-`;
-
-// 一個風格一份樣式（網址 /_z/site-<風格>.css）。不認得的風格回傳 null。
+// 一個網站的樣式只由它選到的那幾個選項組起來：共用的底＋配色＋字體＋細節＋照片的處理＋六個區塊各自選到的排法。
+// 網址是 /_z/site-<樣子的代號>.<內容的雜湊>.css（siteCssPath()）：
+// - 代號裡就是每一軸選了什麼，所以樣式可以只靠網址算出來，不用查資料庫；網站換了樣子就是另一個網址。
+// - 雜湊是樣式內容算出來的：我們改了樣式，網址就跟著變，瀏覽器不會拿到舊的那一份，所以可以放心留久一點。
+const SECTIONS = ["hero", "items", "features", "story", "contact", "gallery"];
 const built = new Map();
-export function siteCss(style) {
-  if (!Object.hasOwn(STYLES, style)) return null;
-  if (!built.has(style)) built.set(style, BASE + MODULES[style].CSS);
-  return built.get(style);
+const CACHE_MAX = 256;
+
+function assemble({ look, palette }) {
+  return [BASE, SURFACE_CSS, paletteCss(palette), TYPE_CSS[look.type], DETAIL_CSS[look.detail], PHOTO_CSS[look.photo], ...SECTIONS.map((axis) => PARTS[axis][look[axis]].css)].join("\n");
+}
+
+// key：樣子的代號（lookKey()）。不合規或不認得的回傳 null。
+export function siteCss(key) {
+  const parsed = parseKey(key);
+  if (!parsed) return null;
+  if (!built.has(key)) {
+    // 記在記憶體裡，數量有上限（組合很多，不能無限制地記）。
+    if (built.size >= CACHE_MAX) built.delete(built.keys().next().value);
+    const css = assemble(parsed);
+    built.set(key, { css, tag: hash(css).toString(36) });
+  }
+  return built.get(key);
+}
+
+// 這份內容的樣式網址。
+export function siteCssPath(content) {
+  const key = lookKey(content.template, content.look, content.palette);
+  const sheet = siteCss(key);
+  return sheet ? `/_z/site-${key}.${sheet.tag}.css` : null;
+}
+
+// 網址 → { css, fresh }。fresh：網址上的雜湊和現在的樣式一樣（可以留很久）；不一樣（剛改版、舊的頁面）照樣給，但只留一下子。
+export function siteCssFor(pathname) {
+  const match = /^\/_z\/site-([a-z.]{1,200})\.([a-z0-9]{1,8})\.css$/.exec(pathname);
+  if (!match) return null;
+  const sheet = siteCss(match[1]);
+  return sheet ? { css: sheet.css, fresh: sheet.tag === match[2] } : null;
 }

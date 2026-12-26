@@ -9,7 +9,7 @@ import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { LIMITS, normalize, palettesOf, TEMPLATES } from "../src/content.js";
 import { merge } from "../src/drafts.js";
-import { carryOver, CUSTOM, describeChanges, INFO_LABELS, PALETTES, parseFields, toFields, WORDS } from "../src/edit.js";
+import { carryOver, CUSTOM, describeChanges, INFO_LABELS, lookChoices, PALETTES, parseFields, toFields, WORDS } from "../src/edit.js";
 import { editPage, when } from "../src/edit-pages.js";
 import { clearFlash, flashCookie, hmac, readFlash } from "../src/http.js";
 import { EDIT_BODY_MAX, FLASH_SECONDS, PHOTOS_PER_SITE, PREVIEW_HOURS } from "../src/limits.js";
@@ -358,10 +358,12 @@ describe("修改 → 草稿 → 預覽 → 發布", () => {
   let token;
   // 換成同一種風格的另一種配色。
   let palette;
+  let current;
   before(async () => {
     site = await create(PROMPTS.food, { contact: "IG：@alleycoffee" });
     start = state(site.slug);
-    palette = palettesOf(start.content).find((name) => name !== start.content.palette);
+    current = lookChoices(start.content).find((choice) => choice.now);
+    palette = current.palettes[1];
     publicBefore = (await send(site.host)).text;
   });
 
@@ -381,8 +383,10 @@ describe("修改 → 草稿 → 預覽 → 發布", () => {
     // 表單沒有任何照片或版型的欄位；風格只有這個版型的幾種，配色是這些風格各自的。
     const names = [...formFields(page.text, `/edit/${site.slug}`).keys()];
     assert.equal(names.some((name) => /photo|template|src|html|css/.test(name)), false);
-    assert.deepEqual([...page.text.matchAll(/name="palette" value="([a-z]+)"/g)].map((match) => match[1]), TEMPLATES.food.palettes);
-    assert.deepEqual([...page.text.matchAll(/name="style" value="([a-z]+)"/g)].map((match) => match[1]), TEMPLATES.food.styles);
+    const choices = lookChoices(start.content);
+    assert.deepEqual([...page.text.matchAll(/name="look" value="([a-z.]+)"/g)].map((match) => match[1]), choices.map((choice) => choice.key));
+    for (const choice of choices) assert.deepEqual([...page.text.matchAll(new RegExp(`name="palette\\.${choice.slot}" value="([a-z]+)"`, "g"))].map((match) => match[1]), choice.palettes);
+    assert.ok(!page.text.includes('name="style"') && !page.text.includes('name="palette"'));
     assert.equal(page.text.includes("upload:") || page.text.includes("stock:"), false);
     // 每個文字欄位都寫了上限。
     assert.ok(page.text.includes(`name="name" maxlength="${LIMITS.name}"`));
@@ -392,7 +396,7 @@ describe("修改 → 草稿 → 預覽 → 發布", () => {
   it("存起來：變成草稿，公開的網站一個字都沒變；轉到「這次改了什麼」", async () => {
     const response = await edit(site, (form) => {
       form.set("name", "小巷咖啡館");
-      form.set("palette", palette);
+      form.set(`palette.${current.slot}`, palette);
       form.set("hero.headline.0", "巷子裡的 <b>咖啡</b>");
       form.set("items.0.order", "2");
       form.set("items.3.name", "可頌");
@@ -470,7 +474,7 @@ describe("修改 → 草稿 → 預覽 → 發布", () => {
     assert.ok(preview.text.includes("<strong>預覽，還沒發布</strong>"));
     assert.ok(preview.text.includes(`<a href="${HOME}/edit/${site.slug}/review">回去發布或繼續修改</a>`));
     // 內容是草稿的：新的名稱、配色、品項；客戶寫的 <b> 只是文字。
-    assert.ok(preview.text.includes(`<div class="site s-${start.content.style} t-food p-${palette}">`));
+    assert.ok(preview.text.includes(`<div class="site t-food p-${palette} ty-${start.content.look.type} ph-${start.content.look.photo} d-${start.content.look.detail}">`));
     assert.ok(preview.text.includes("小巷咖啡館") && preview.text.includes("可頌") && preview.text.includes("台南市中西區"));
     assert.ok(preview.text.includes("巷子裡的 &lt;b&gt;咖啡&lt;/b&gt;"));
     assert.ok(!preview.text.includes("<b>"));
@@ -1060,7 +1064,7 @@ describe("照片與修改", () => {
   it("從表單加一列「電話」：網站上那一列可以直接點，也多一顆「撥打電話」；營業時間寫成數字不會變成電話", async () => {
     const site = await create(PROMPTS.portfolio);
     const before = (await send(site.host)).text;
-    assert.ok(!before.includes('<section class="contact'));
+    assert.ok(!before.includes('aria-labelledby="contact"'));
     const page = await get(site, `/edit/${site.slug}`);
     assert.ok(page.text.includes("這一區現在不會出現在網站上，因為一列資訊都沒有。"));
     const fields = formFields(page.text, `/edit/${site.slug}`);
@@ -1252,7 +1256,7 @@ describe("頁面本身", () => {
     const render = (label, value) => {
       const content = normalize({ ...base, info: [{ label, value }] });
       const html = siteBody(content, HOME);
-      const box = html.slice(html.indexOf('<section class="contact'), html.indexOf("<footer"));
+      const box = html.slice(html.indexOf('<section class="sec contact'), html.indexOf("<footer"));
       return { hrefs: [...box.matchAll(/<a[^>]* href="([^"]*)"/g)].map((match) => match[1]), dt: /<dt>([^<]*)<\/dt>/.exec(box)[1], dd: /<dd>([\s\S]*?)<\/dd>/.exec(box)[1], box };
     };
     // [項目, 內容, 網址, 顯示的字]
@@ -1353,7 +1357,7 @@ describe("頁面本身", () => {
     // 好幾列都認得出來：每一列各自是連結，按鈕只有一顆（第一個）。時間那一列不是連結。
     const many = normalize({ ...base, info: [{ label: "營業時間", value: "0900-1800" }, { label: "電話", value: "0912-345-678" }, { label: "LINE", value: "@alley" }, { label: "IG", value: "alley.coffee" }] });
     const html = siteBody(many, HOME);
-    const contact = html.slice(html.indexOf('<section class="contact'), html.indexOf("<footer"));
+    const contact = html.slice(html.indexOf('<section class="sec contact'), html.indexOf("<footer"));
     // 按鈕放在資訊列的前面還是後面由風格決定，所以不比順序。
     assert.deepEqual([...contact.matchAll(/ href="([^"]*)"/g)].map((match) => match[1]).sort(), ["tel:0912345678", "tel:0912345678", "https://line.me/R/ti/p/@alley", "https://www.instagram.com/alley.coffee/"].sort());
     assert.match(contact, /<a class="[a-z -]+" href="tel:0912345678">撥打電話/);
@@ -1447,7 +1451,7 @@ describe("頁面本身", () => {
   it("不會出現在網站上的那一區：打開就先說為什麼、要加什麼", async () => {
     const content = normalize({ ...rich("portfolio"), info: [], features: { ...rich("portfolio").features, list: [] }, story: { ...rich("portfolio").story, text: "" } });
     const html = await editPage({ slug: "site-abcdefgh", source: content, basis: "1.0", draft: false, fields: toFields(content), errors: {} }).text();
-    assert.ok(!siteBody(content, HOME).includes('<section class="contact'));
+    assert.ok(!siteBody(content, HOME).includes('aria-labelledby="contact"'));
     assert.ok(html.includes(`<summary><span>聯絡</span><span class="sub">現在不會出現在網站上</span></summary>\n<p class="absent">「聯絡」這一區現在不會出現在網站上，因為一列資訊都沒有。在下面按「＋ 加一列」，加上電話、地址或營業時間就會出現。</p>`));
     assert.ok(html.includes(`<p class="absent">「合作方式」這一區現在不會出現在網站上，因為一項都還沒有。`));
     assert.ok(html.includes(`<p class="absent">「關於我」這一區現在不會出現在網站上，因為還沒有內文。`));

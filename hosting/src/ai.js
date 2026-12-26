@@ -511,7 +511,7 @@ export const EDIT_REPLIES = {
   broken: "這份網站內容讀不出來，沒有辦法修改。",
 };
 
-// palettes：這個網站可以選的配色（它那個風格的清單）；沒給就列出這個版型全部的。
+// palettes：這個網站可以選的配色（它現在這個樣子配得起來的）；沒給就列出這個版型全部的。
 export function editSystemPrompt(template, palettes = TEMPLATES[template].palettes) {
   const max = limits();
   return [
@@ -667,7 +667,7 @@ function applyOps(draft, ops, { max, check, message }) {
       }
       case "palette":
         if (typeof op.value === "string" && palettesOf(draft).includes(op.value)) draft.palette = op.value;
-        else fail(`配色沒有改：這個風格可以選的是 ${palettesOf(draft).join("、")}`);
+        else fail(`配色沒有改：這個樣子可以選的是 ${palettesOf(draft).join("、")}`);
         break;
       case "item.add": {
         const value = isObject(op.value) ? op.value : {};

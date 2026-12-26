@@ -1,4 +1,4 @@
-import { STYLES } from "./styles.js";
+import { AXES } from "./look.js";
 
 // 所有使用者輸入都經過 escape 才放進 HTML；頁面不含任何腳本，CSP 也不允許。
 const ENTITIES = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
@@ -7,9 +7,9 @@ export function escape(value) {
   return String(value).replace(/[&<>"']/g, (character) => ENTITIES[character]);
 }
 
-// 字體用 Google Fonts（中文字體太大，無法自己放）：每個風格用哪幾個字體寫在 src/styles.js 的 fonts，
+// 字體用 Google Fonts（中文字體太大，無法自己放）：每一種字體搭配用哪幾個字體寫在 src/look.js 的 AXES.type，
 // 網址只由那裡寫死的字串組出來。除此之外不載入任何外部資源，也不允許腳本。
-const fontsUrl = (style) => `https://fonts.googleapis.com/css2?${STYLES[style].fonts}&display=swap`;
+const fontsUrl = (type) => `https://fonts.googleapis.com/css2?${AXES.type[type].fonts}&display=swap`;
 const POLICY =
   "default-src 'none'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
 const HEADERS = {
@@ -21,15 +21,15 @@ const HEADERS = {
 };
 
 // title、description、head 與 body 由呼叫端負責 escape。
-// site：客戶的網站才給，值是那個網站的風格（src/styles.js 的 STYLES 裡有的才算）。載入那個風格的字體與樣式
-// （/_z/site-<風格>.css：網址跟著風格走，換了風格就是另一個網址，不會拿到快取裡舊風格的樣式），
+// site：客戶的網站才給，值是 { type, css }：字體的搭配（AXES.type 裡有的才算）與樣式的網址（src/site-css.js 的 siteCssPath()，
+// 網址跟著樣子與樣式的內容走，換了樣子就是另一個網址）。載入那一組字體與樣式，
 // 以及自己網域下的小圖示（所以多開 img-src 'self'）。
 // form：後台自己的頁面（表單、完成頁）。這些頁面送出表單時要帶真正的 Origin，所以 Referrer-Policy 是 same-origin；
 // 客戶的網站維持 no-referrer。
 export function page({ title, description = "", head = "", body, status = 200, site = "", form = false }) {
-  site = typeof site === "string" && Object.hasOwn(STYLES, site) ? site : "";
+  site = site && typeof site === "object" && Object.hasOwn(AXES.type, site.type) && /^\/_z\/site-[a-z.]+\.[a-z0-9]+\.css$/.test(site.css) ? site : null;
   const styles = site
-    ? `<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>\n<link rel="stylesheet" href="${fontsUrl(site)}">\n<link rel="stylesheet" href="/_z/site-${site}.css">\n<link rel="icon" href="/_z/icon.svg" type="image/svg+xml">`
+    ? `<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>\n<link rel="stylesheet" href="${fontsUrl(site.type)}">\n<link rel="stylesheet" href="${site.css}">\n<link rel="icon" href="/_z/icon.svg" type="image/svg+xml">`
     : `<link rel="stylesheet" href="/_z/style.css">`;
   const html = `<!doctype html>
 <html lang="zh-Hant">
