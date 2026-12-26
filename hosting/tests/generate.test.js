@@ -25,6 +25,7 @@ import { fallback, generate, INFO_MAX, RULES, samples } from "../src/generate.js
 import { contactLike, makeSource, simplifiedChars, violations } from "../src/grounding.js";
 import { ICONS } from "../src/icons.js";
 import { STOCK } from "../src/stock.js";
+import { PALETTES, pickStyle, STYLES } from "../src/styles.js";
 
 // 假的 Workers AI：replies 依序回應，每一項可以是字串、物件、Error，或 (model, input) => 其中一種。
 function fakeAI(...replies) {
@@ -46,7 +47,7 @@ const quota = () => Object.assign(new Error("3036: You have used up your daily f
 const PROMPT = "阿明雞排，在逢甲夜市賣雞排和甜不辣，雞排一份 80 元，週二公休";
 const GOOD = {
   template: "food",
-  palette: "forest",
+  palette: "washi",
   name: "阿明雞排",
   tagline: "逢甲夜市的雞排與甜不辣",
   hero: { eyebrow: "逢甲夜市", headline: ["阿明雞排"], lead: "" },
@@ -199,7 +200,7 @@ describe("generate()：有 env.AI 時呼叫 AI", () => {
     assert.equal(AI.calls.length, 2);
     assert.deepEqual(AI.calls.map(({ model }) => model), [MODELS.primary.id, MODELS.fallback.id]);
     assert.deepEqual([result.source, result.simulated, result.reason], ["fallback", true, "invalid"]);
-    assert.deepEqual(result.content, normalize({ ...fallback(PROMPT), info: [{ label: "聯絡方式", value: "0912-345-678" }], missing: fallback(PROMPT).missing, photos: { hero: "stock:service-1", story: "stock:service-2" } }));
+    assert.deepEqual(result.content, normalize({ ...fallback(PROMPT), ...pickStyle("service", PROMPT), info: [{ label: "聯絡方式", value: "0912-345-678" }], missing: fallback(PROMPT).missing, photos: { hero: "stock:service-1", story: "stock:service-2" } }));
     // 範例（小巷咖啡）絕對不會出現在 AI 那條路。
     assert.ok(!JSON.stringify(result.content).includes("小巷咖啡"));
 
@@ -383,7 +384,7 @@ describe("不相信模型：客戶沒寫過的事實都拿掉", () => {
       extra: "不認得的欄位",
     });
     assert.equal(content.template, "service");
-    assert.equal(content.palette, "navy");
+    assert.deepEqual([content.style, content.palette], Object.values(pickStyle("service", PROMPT)));
     // 名稱夾了別的字，對不到客戶寫的話，改用第一句。
     assert.equal(content.name, "阿明雞排");
     assert.deepEqual(content.photos, { hero: "stock:service-1", story: "stock:service-2", gallery: [] });
@@ -479,7 +480,7 @@ describe("不相信模型：客戶沒寫過的事實都拿掉", () => {
 
   it("模型寫的文案帶著這些字：整欄拿掉", async () => {
     const prompt = "小巷咖啡，在台南巷子裡賣手沖咖啡和司康";
-    const base = { template: "food", palette: "forest", name: "小巷咖啡", hero: { headline: ["小巷咖啡"], lead: "" }, items: { title: "", list: [{ name: "手沖咖啡" }, { name: "司康" }] }, info: [], missing: [] };
+    const base = { template: "food", palette: "washi", name: "小巷咖啡", hero: { headline: ["小巷咖啡"], lead: "" }, items: { title: "", list: [{ name: "手沖咖啡" }, { name: "司康" }] }, info: [], missing: [] };
     for (const lead of ["訂位請上 alleycafe。tw", "加賴 alley123 訂位", "Best coffee in Tainan", "電話零九一二三四五六七八", "手沖咖啡特價八十"]) {
       const { content, ai } = await generate({ AI: fakeAI(chat(JSON.stringify({ ...base, hero: { ...base.hero, lead }, tagline: lead, story: { title: "", quote: [], text: lead } }))) }, { prompt });
       assert.deepEqual([content.hero.lead, content.tagline, content.story.text], ["", "", ""], lead);
@@ -512,7 +513,7 @@ describe("generate()：預設的示意照片與模擬", () => {
     assert.deepEqual(portfolio.content.photos, { hero: "", story: "", gallery: [] });
     assert.deepEqual(none.content.photos, service.content.photos);
     for (const id of ["food-1", "food-2", "service-1", "service-2"]) assert.ok(Object.hasOwn(STOCK, id), id);
-    const ai = await generate({ AI: fakeAI(chat(good({ template: "portfolio", palette: "ink" }))) }, { prompt: PROMPT });
+    const ai = await generate({ AI: fakeAI(chat(good({ template: "portfolio", palette: "klein" }))) }, { prompt: PROMPT });
     assert.deepEqual([ai.source, ai.content.photos], ["ai", { hero: "", story: "", gallery: [] }]);
     const aiFood = await generate({ AI: fakeAI(chat(good())) }, { prompt: PROMPT });
     assert.deepEqual(aiFood.content.photos, food.content.photos);
@@ -540,19 +541,20 @@ describe("proposeEdit()：用一句話修改網站", () => {
     const before = base();
     const result = await edit("引言改成：巷子裡的小店，歡迎來坐。配色換成綠色", [
       { op: "set", field: "hero.lead", value: "巷子裡的小店，歡迎來坐。" },
-      { op: "palette", value: "forest" },
+      { op: "palette", value: "aizome" },
     ]);
-    assert.deepEqual(result.changes, ["把「主標題下面的引言」改成「巷子裡的小店，歡迎來坐。」", "配色從 terracotta 換成 forest"]);
+    assert.deepEqual(result.changes, ["把「主標題下面的引言」改成「巷子裡的小店，歡迎來坐。」", "配色從 washi 換成 aizome"]);
     assert.equal(result.refused, undefined);
-    assert.deepEqual(result.content, { ...before, palette: "forest", hero: { ...before.hero, lead: "巷子裡的小店，歡迎來坐。" } });
+    assert.deepEqual(result.content, { ...before, palette: "aizome", hero: { ...before.hero, lead: "巷子裡的小店，歡迎來坐。" } });
     assert.deepEqual(normalize(result.content), result.content);
     // 請求：系統提示有規則與這個版型的配色，user 訊息有目前的內容與客戶的話。
     const { input, model } = result.AI.calls[0];
     assert.equal(model, MODELS.primary.id);
-    assert.ok(input.messages[0].content.includes(RULES[0]) && input.messages[0].content.includes("forest、terracotta"));
-    assert.ok(!input.messages[0].content.includes("navy"));
+    assert.ok(input.messages[0].content.includes(RULES[0]) && input.messages[0].content.includes(`P 只能是：${STYLES[before.style].palettes.join("、")}。`));
+    // 別的風格、別的版型的配色不在裡面。
+    for (const other of Object.keys(PALETTES).filter((name) => !STYLES[before.style].palettes.includes(name))) assert.ok(!input.messages[0].content.includes(other), other);
     assert.ok(input.messages[1].content.includes("小巷咖啡") && input.messages[1].content.includes("配色換成綠色"));
-    assert.equal(editSystemPrompt("service").includes("navy、teal"), true);
+    assert.equal(editSystemPrompt("service").includes(TEMPLATES.service.palettes.join("、")), true);
   });
 
   it("品項與特色：新增、刪除、改名、排序", async () => {
@@ -653,7 +655,7 @@ describe("proposeEdit()：用一句話修改網站", () => {
       { op: "set", field: "photos.hero", value: "stock:food-2" },
       { op: "set", field: "__proto__.x", value: "1" },
       { op: "set", field: "hero", value: "x" },
-      { op: "palette", value: "navy" },
+      { op: "palette", value: "ember" },
       { op: "html", value: "<script>" },
       { op: "item.set", name: "司康", field: "photo", value: `upload:${"b".repeat(32)}` },
       { op: "item.set", name: "司康", field: "icon", value: "nope" },

@@ -2,7 +2,7 @@ import { LIMITS, TEMPLATES } from "./content.js";
 import { CUSTOM, ICON_NAMES, INFO_LABELS, PALETTES, WORDS } from "./edit.js";
 import { escape, page } from "./html.js";
 import { ICONS } from "./icons.js";
-import { THEME } from "./site-css.js";
+import { STYLES, THEME } from "./styles.js";
 
 // 修改網站的頁面（後台的網域，只有建立者看得到）：表單、「這次改了什麼」。都沒有腳本。
 // 客戶的字只會出現在輸入框的值與清單的文字裡，一律經過 escape()。
@@ -70,6 +70,19 @@ a.quiet{display:flex;justify-content:center;margin-top:1rem;color:#71717a;font-s
 ${Object.entries(THEME)
   .map(([name, { brand }]) => `.sw-${name}{background:${brand}}`)
   .join("\n")}
+.edit .looks{grid-template-columns:minmax(0,1fr)}
+.edit .look{align-items:flex-start}
+.edit .look input{margin-top:.4rem}
+.edit .look span{display:grid;gap:.125rem}
+.edit .look small{font-weight:400;font-size:.875rem;color:#52525b;line-height:1.5}
+.edit .pal legend small{font-weight:400;color:#71717a}
+@supports selector(:has(*)){
+.edit .pal{display:none}
+${Object.keys(STYLES)
+  .map((id) => `.edit:has(input[name=style][value=${id}]:checked) .pal-${id}`)
+  .join(",")}{display:grid}
+.edit .pal legend small{display:none}
+}
 .edit .has-photo{margin:.75rem 0 0;font-size:.875rem;color:#52525b}
 .edit [id]{scroll-margin:1rem 0 6rem}
 .savebar{position:sticky;bottom:0;display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:.25rem .75rem;margin:1.5rem -1.25rem 0;padding:.5rem 1.25rem;background:rgba(255,255,255,.96);border-top:1px solid #e4e4e7}
@@ -168,22 +181,39 @@ const ABSENT = "現在不會出現在網站上";
 export function editPage(view, status = 200) {
   const { slug, source, fields, errors, basis } = view;
   const words = WORDS[source.template];
-  const palettes = TEMPLATES[source.template].palettes;
+  const styles = TEMPLATES[source.template].styles;
+  // 品項的小圖示只有某些風格會畫出來；這個版型沒有任何風格用到的話，表單不問，原本的值用隱藏欄位照樣帶著。
+  const iconStyles = styles.filter((id) => STYLES[id].icons).map((id) => STYLES[id].label).join("、");
+  const usesIcons = iconStyles !== "";
   const problems = Object.entries(errors);
   const counts = { features: source.features.list.length, items: source.items.list.length, info: source.info.length };
 
   const basics = `${field(view, "name", "名稱", L.name, { hint: "店名、品牌名或你的名字。會出現在網站最上面。" })}
 ${field(view, "tagline", "一句話介紹", L.tagline, { placeholder: "例如：巷子裡的手沖咖啡與現烤司康", hint: "會出現在瀏覽器的分頁標題，和把網址分享出去時的預覽上。" })}
-<fieldset class="choices">
-<legend>配色</legend>
-${palettes
+<fieldset class="choices looks" id="f-style">
+<legend>風格</legend>
+${styles
+  .map(
+    (id) =>
+      `<label class="choice look"><input type="radio" name="style" value="${id}"${fields.style === id ? " checked" : ""}><span><strong>${STYLES[id].label}</strong><small>${STYLES[id].blurb}</small></span></label>`,
+  )
+  .join("\n")}
+</fieldset>
+<p class="muted small hint">風格決定整個網站長什麼樣子：版面、字體、照片怎麼放。換了之後內容都還在，存起來以後可以先看預覽，不喜歡再換回來。</p>
+${styles
+  .map(
+    (id) => `<fieldset class="choices pal pal-${id}"${id === styles[0] ? ' id="f-palette"' : ""}>
+<legend>配色<small>（選「${STYLES[id].label}」風格時用這一組）</small></legend>
+${STYLES[id].palettes
   .map(
     (name) =>
       `<label class="choice"><input type="radio" name="palette" value="${name}"${fields.palette === name ? " checked" : ""}><span class="swatch sw-${name}" aria-hidden="true"></span>${PALETTES[name]}</label>`,
   )
   .join("\n")}
-</fieldset>
-<p class="muted small hint">這是「${TEMPLATES[source.template].label}」版型，有這兩種配色可以選。版型不能換。</p>`;
+</fieldset>`,
+  )
+  .join("\n")}
+<p class="muted small hint">每個風格有自己的幾種配色。換了風格卻沒有選新的配色，會先用那個風格的第一種。這是「${TEMPLATES[source.template].label}」版型，版型不能換。</p>`;
 
   const hero = `${field(view, "hero.eyebrow", "主標題上面的小字", L.hero.eyebrow, { placeholder: "例如：台南・巷子裡的咖啡店", hint: "可以不寫。" })}
 ${several(view, range(L.hero.lines).map((i) => `hero.headline.${i}`), "主標題", L.hero.line, false, { hint: "網站上最大的那幾個字。最多三行；至少要寫一行，空的那一行不會出現。" })}
@@ -227,12 +257,17 @@ ${range(L.items.rows)
 ${field(view, `items.${i}.note`, "補充（可以不寫）", L.items.note, { placeholder: "例如：只有週末才有", hint: "名稱下面的一行小字。" })}
 ${field(view, `items.${i}.text`, "說明（可以不寫）", L.items.text, { multiline: true })}
 ${several(view, range(L.items.tags).map((t) => `items.${i}.tag.${t}`), "標籤（可以不寫）", L.items.tag, true, { placeholders: ["例如：外帶"] })}
-<div class="split">
+${
+  usesIcons
+    ? `<div class="split">
 <div><label for="f-items-${i}-icon">小圖示</label>
 <select id="f-items-${i}-icon" name="${iconName}"><option value="">不放</option>${ICONS.map((name) => `<option value="${name}"${fields[iconName] === name ? " selected" : ""}>${ICON_NAMES[name] ?? name}</option>`).join("")}</select></div>
 <div>${orderSelect(view, `items.${i}.order`, counts.items + (filled ? 0 : 1))}</div>
-</div>
-${filled && source.items.list[i].photo ? '<p class="has-photo">這一項有照片。換順序時照片會跟著它；拿掉這一項，照片也會一起拿掉。</p>' : '<p class="muted small hint">小圖示只在這一項沒有照片的時候出現。</p>'}
+</div>`
+    : `<input type="hidden" name="${iconName}" value="${escape(fields[iconName] ?? "")}">
+${orderSelect(view, `items.${i}.order`, counts.items + (filled ? 0 : 1))}`
+}
+${filled && source.items.list[i].photo ? '<p class="has-photo">這一項有照片。換順序時照片會跟著它；拿掉這一項，照片也會一起拿掉。</p>' : usesIcons ? `<p class="muted small hint">小圖示只有「${iconStyles}」風格會用到。</p>` : ""}
 ${filled ? removeBox(view, `items.${i}.remove`, "拿掉這一項") : ""}`,
     });
   })
@@ -313,7 +348,7 @@ ${
 }
 <form method="post" action="/edit/${slug}">
 <input type="hidden" name="basis" value="${escape(basis)}">
-${group(view, { title: "基本資料", sub: "名稱、一句話介紹、配色", open: true, names: ["name", "tagline", "palette"], body: basics })}
+${group(view, { title: "基本資料", sub: "名稱、一句話介紹、風格、配色", open: true, names: ["name", "tagline", "style", "palette"], body: basics })}
 ${group(view, { title: "第一個畫面", sub: `網站上的主標題：${escape(source.hero.headline.join(""))}`, names: ["hero"], body: hero })}
 ${group(view, {
   title: words.features,

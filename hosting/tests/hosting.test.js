@@ -13,7 +13,9 @@ import { readForm, sameOrigin } from "../src/http.js";
 import { ICONS } from "../src/icons.js";
 import { BODY_MAX, CONTACT_MAX, EXTRA_MAX, GALLERY_MAX, PROMPT_MAX } from "../src/limits.js";
 import { donePage, NOTES, noteFor, noteQuery, readNote, siteIcon, sitePage } from "../src/pages.js";
-import { SITE_CSS, THEME } from "../src/site-css.js";
+import { siteCss } from "../src/site-css.js";
+import { MODULES, siteBody } from "../src/site-html.js";
+import { defaultStyle, PALETTES, pickStyle, STYLES, THEME } from "../src/styles.js";
 import { STOCK } from "../src/stock.js";
 
 // 用真正的本機 Workers 執行環境與 D1 測試，不模擬。
@@ -117,7 +119,22 @@ const hrefs = (html) => [...html.matchAll(/\shref="([^"]*)"/g)].map((match) => m
 // 資訊區塊的一列。
 const row = (label, value) => `<div><dt>${label}</dt><dd>${value}</dd></div>`;
 // 每個客戶網站都有的連結：頁內錨點、樣式、小圖示、字體、回後台首頁。除此之外只會多出聯絡方式的連結。
-const FIXED = /^(#[a-z]+|\/_z\/site\.css|\/_z\/icon\.svg|https:\/\/fonts\.gstatic\.com|https:\/\/fonts\.googleapis\.com\/css2\?[^"]*|http:\/\/sites\.test)$/;
+const FIXED = /^(#[a-z]+|\/_z\/site-[a-z]+\.css|\/_z\/icon\.svg|https:\/\/fonts\.gstatic\.com|https:\/\/fonts\.googleapis\.com\/css2\?[^"]*|http:\/\/sites\.test)$/;
+
+// 這段話會拿到哪一種風格與配色：generate() 用同一個函式選，測試不把結果寫死。
+const shell = (template, prompt) => {
+  const { style, palette } = pickStyle(template, prompt);
+  return `<div class="site s-${style} t-${template} p-${palette}">`;
+};
+// 這些區塊都在頁面上，而且照這個風格自己的順序排。
+function inOrder(html, style, ids) {
+  const order = MODULES[style].ORDER.filter((id) => ids.includes(id)).map((id) => html.indexOf(`aria-labelledby="${id}"`));
+  assert.equal(order.length, ids.length);
+  assert.ok(order.every((index) => index > 0));
+  assert.deepEqual(order, [...order].sort((a, b) => a - b));
+}
+// 主標題：每一行一個 <span>，class 只是字級。
+const h1 = (lines) => new RegExp(`<h1 class="[a-z0-9 -]+">${lines.map((line) => `<span>${line}</span>`).join("")}</h1>`);
 
 const PROMPTS = {
   food: "小巷咖啡，在台南巷子裡賣手沖咖啡和自己烤的司康、肉桂捲，週一公休。",
@@ -183,12 +200,12 @@ describe("說一兩句話就拿到網站", () => {
   it("餐飲版型", async () => {
     const { done, site } = await create({ prompt: PROMPTS.food });
     assert.ok(done.includes("餐飲版型"));
-    assert.ok(site.includes('<div class="site t-food p-terracotta">'));
+    const { style } = pickStyle("food", PROMPTS.food);
+    assert.ok(done.includes(`「${STYLES[style].label}」風格`));
+    assert.ok(site.includes(shell("food", PROMPTS.food)));
     assert.ok(site.includes("<title>小巷咖啡｜台南巷子裡的手沖咖啡與自家烘焙</title>"));
-    assert.ok(site.includes("<h1><span>轉進巷子，</span><span>慢慢喝一杯。</span></h1>"));
-    // 第一個畫面與故事旁邊各有一張內建的示意照片（取代拱門招牌），都帶「示意圖」標籤。
-    assert.ok(!site.includes('<div class="emblem"'));
-    assert.ok(part(site, "hero").includes('<div class="hero-photo">'));
+    assert.match(site, h1(["轉進巷子，", "慢慢喝一杯。"]));
+    // 第一個畫面與故事旁邊各有一張內建的示意照片，都帶「示意圖」標籤。
     assert.deepEqual(srcs(part(site, "hero")), ["/_z/stock/food-1.jpg"]);
     assert.deepEqual(srcs(part(site, "story")), ["/_z/stock/food-2.jpg"]);
     assert.equal(count(site, STOCK_TAG), 2);
@@ -196,62 +213,57 @@ describe("說一兩句話就拿到網站", () => {
     // 品項與相簿不放示意照片。
     assert.deepEqual(srcs(part(site, "items")), []);
     assert.ok(!section(site, "gallery"));
-    // 特色三項，餐飲不放編號；品項三張卡片，每張都有圖示與說明。
-    assert.ok(site.includes('<ol class="feature-list count-3">'));
+    // 特色三項、品項三項，每一項的名稱與說明都在自己的區塊裡；編號不放（它不代表任何事）。
+    assert.equal(count(part(site, "features"), "<h3"), 3);
+    assert.equal(count(part(site, "items"), "<h3"), 3);
+    assert.equal(count(part(site, "items"), '<p class="text">'), 3);
     assert.ok(!site.includes('class="number"'));
-    assert.equal(count(site, '<li class="card">'), 3);
-    assert.equal(count(site, '<svg class="icon"'), 3);
-    assert.equal(count(site, '<p class="text">'), 3);
+    // 小圖示只有用得到的風格才畫。
+    assert.equal(count(site, '<svg class="icon"'), STYLES[style].icons ? 3 : 0);
     assert.ok(site.includes('<ul class="tags"><li>週末限定</li></ul>'));
-    assert.ok(site.includes('<div class="quote">'));
-    // 區塊順序：特色 → 品項 → 故事 → 來店資訊。
-    const order = ["features", "items", "story", "contact"].map((id) => site.indexOf(`aria-labelledby="${id}"`));
-    assert.ok(order.every((index) => index > 0));
-    assert.deepEqual(order, [...order].sort((a, b) => a - b));
+    assert.ok(part(site, "story").includes('<p class="quote">'));
+    // 四個區塊都在，順序跟著風格。
+    inOrder(site, style, ["features", "items", "story", "contact"]);
     assert.ok(site.includes(`<dl class="info">${row("所在地", "台南")}${row("公休日", "每週一")}</dl>`));
   });
 
   it("服務業版型", async () => {
     const { done, site } = await create({ prompt: PROMPTS.service });
     assert.ok(done.includes("服務業版型"));
-    assert.ok(site.includes('<div class="site t-service p-navy">'));
+    const { style } = pickStyle("service", PROMPTS.service);
+    assert.ok(site.includes(shell("service", PROMPTS.service)));
     assert.ok(site.includes("晨光居家清潔"));
-    assert.ok(site.includes('<div class="panel">'));
     assert.deepEqual(srcs(part(site, "hero")), ["/_z/stock/service-1.jpg"]);
     assert.deepEqual(srcs(part(site, "story")), ["/_z/stock/service-2.jpg"]);
     assert.equal(count(site, STOCK_TAG), 2);
     assert.deepEqual(srcs(part(site, "items")), []);
-    assert.equal(count(site, '<li class="row">'), 3);
-    assert.equal(count(site, '<p class="text">'), 3);
-    // 特色三項，有編號。區塊順序：服務項目 → 特色 → 關於我們 → 聯絡。
-    assert.ok(site.includes('<ol class="feature-list count-3">'));
-    assert.ok(site.includes('<span class="number" aria-hidden="true">03</span>'));
-    const order = ["items", "features", "story", "contact"].map((id) => site.indexOf(`aria-labelledby="${id}"`));
-    assert.ok(order.every((index) => index > 0));
-    assert.deepEqual(order, [...order].sort((a, b) => a - b));
+    assert.equal(count(part(site, "items"), "<h3"), 3);
+    assert.equal(count(part(site, "items"), '<p class="text">'), 3);
+    assert.equal(count(part(site, "features"), "<h3"), 3);
+    assert.ok(!site.includes('class="number"'));
+    inOrder(site, style, ["items", "features", "story", "contact"]);
     assert.ok(site.includes(`<dl class="info">${row("服務範圍", "大台北地區")}${row("服務時間", "週一到週六")}</dl>`));
-    // 服務業版型不載入思源宋體；另外兩種才載入。
-    assert.ok(!site.includes("fonts.googleapis.com"));
+    // 每一種風格只載入自己那一組字體。
+    assert.equal(count(site, "fonts.googleapis.com"), 1);
+    assert.ok(site.includes(`<link rel="stylesheet" href="https://fonts.googleapis.com/css2?${STYLES[style].fonts}&display=swap">`));
+    assert.ok(site.includes(`<link rel="stylesheet" href="/_z/site-${style}.css">`));
   });
 
   it("個人作品版型", async () => {
     const { done, site } = await create({ prompt: PROMPTS.portfolio });
     assert.ok(done.includes("個人作品版型"));
-    assert.ok(site.includes('<div class="site t-portfolio p-ink">'));
+    const { style } = pickStyle("portfolio", PROMPTS.portfolio);
+    assert.ok(site.includes(shell("portfolio", PROMPTS.portfolio)));
     assert.ok(site.includes("林予安"));
-    assert.ok(site.includes('<div class="disc"'));
     // 個人作品不放示意照片：訪客會以為那是本人的作品。
     assert.doesNotMatch(site, /<img|<figure|示意圖|\/_z\/stock\//);
-    assert.ok(site.includes('<span class="badge pattern-1"'));
-    assert.ok(site.includes('<ol class="feature-list count-2">'));
-    assert.equal(count(site, '<p class="text">'), 3);
-    assert.ok(site.includes('<section class="story plain"'));
-    assert.ok(!site.includes('<div class="quote">'));
-    // 區塊順序：接案項目 → 關於我 → 合作方式；沒有客戶給的資料，所以沒有聯絡區塊。
-    const order = ["items", "story", "features"].map((id) => site.indexOf(`aria-labelledby="${id}"`));
-    assert.ok(order.every((index) => index > 0));
-    assert.deepEqual(order, [...order].sort((a, b) => a - b));
-    assert.ok(site.includes("fonts.googleapis.com"));
+    assert.equal(count(part(site, "items"), "<h3"), 3);
+    assert.equal(count(part(site, "features"), "<h3"), 2);
+    assert.ok(!site.includes('class="quote"'));
+    // 接案項目、關於我、合作方式都在；沒有客戶給的資料，所以沒有聯絡區塊，也沒有作品區塊。
+    inOrder(site, style, ["items", "story", "features"]);
+    for (const id of ["contact", "gallery"]) assert.ok(!section(site, id), id);
+    assert.ok(site.includes(`/_z/site-${style}.css`));
   });
 
   it("小標和標題講同一件事時不顯示小標", async () => {
@@ -267,9 +279,9 @@ describe("說一兩句話就拿到網站", () => {
     const { done, site } = await create({ prompt: PROMPTS.none });
     assert.ok(done.includes("「阿明的店」"));
     assert.ok(done.includes("服務業版型"));
-    assert.ok(site.includes('<div class="site t-service p-navy">'));
+    assert.ok(site.includes(shell("service", PROMPTS.none)));
     assert.ok(site.includes("<title>阿明的店</title>"));
-    assert.ok(site.includes("<h1><span>阿明的店</span></h1>"));
+    assert.match(site, h1(["阿明的店"]));
     assert.ok(site.includes(`<p class="lead">${PROMPTS.none}</p>`));
     for (const id of ["features", "items", "story", "contact"]) assert.ok(!section(site, id), id);
     // 對不到範例時用服務業版型，主視覺一樣是示意照片；沒有故事區塊，所以只有一張。
@@ -322,8 +334,9 @@ describe("聯絡方式", () => {
     assert.ok(section(site, "contact"));
     assert.ok(!site.includes("聯絡方式"));
     assert.ok(!site.includes("tel:"));
-    const box = site.slice(site.indexOf('<section class="contact"'));
-    assert.ok(!box.includes('class="button"'));
+    const box = part(site, "contact");
+    assert.ok(box.length > 100);
+    assert.doesNotMatch(box, /<a |tel:|mailto:/);
     assert.equal(missing(done)[0], REMINDER);
   });
 
@@ -335,7 +348,7 @@ describe("聯絡方式", () => {
     assert.doesNotMatch(footer, /<dl|<dt|0912|tel:|民生路|十點|台南|每週一/);
     for (const text of ["0912-345-678", "民生路一號", "十點到六點", "每週一"]) assert.equal(count(site, text), 1, text);
     // 頁尾只有名稱、選單，以及回後台的連結。
-    assert.deepEqual(hrefs(footer), ["#features", "#items", "#story", "#contact", HOME]);
+    assert.deepEqual(hrefs(footer), [...MODULES[pickStyle("food", PROMPTS.food).style].ORDER.filter((id) => id !== "gallery").map((id) => `#${id}`), HOME]);
   });
 
   // [客戶填的字, 標籤, 連結, 顯示的字, 按鈕上的字]
@@ -363,7 +376,8 @@ describe("聯絡方式", () => {
       const { site } = await create({ prompt: PROMPTS.none, contact });
       const external = href.startsWith("https://") ? ' rel="noopener noreferrer"' : "";
       assert.ok(site.includes(`<dl class="info">${row(label, `<a href="${href}"${external}>${text}</a>`)}</dl>`), contact);
-      assert.ok(site.includes(`<p class="buttons"><a class="button" href="${href}"${external}>${action}<span aria-hidden="true"> →</span></a></p>`), contact);
+      // 按鈕的 class 跟著風格，網址與文字不會。
+      assert.equal(count(site.replace(/<a class="[a-z -]+" href=/g, "<a href="), `<a href="${href}"${external}>${action}<span aria-hidden="true"> →</span></a>`), 1, contact);
       // 多出來的連結就只有這一個網址（資訊列與按鈕各一次），標籤不再寫「聯絡方式」。
       assert.deepEqual(hrefs(site).filter((link) => !FIXED.test(link)), [href, href], contact);
       assert.ok(!site.includes("<dt>聯絡方式</dt>"), contact);
@@ -495,7 +509,7 @@ describe("地址與營業時間（選填）", () => {
     assert.ok(section(site, "contact"));
     assert.ok(site.includes('<h2 id="contact">聯絡資訊</h2>'));
     assert.ok(site.includes(`<dl class="info">${row("服務時間", hours)}</dl>`));
-    assert.ok(site.includes('<a class="button" href="#contact">聯絡我們'));
+    assert.match(site, /<a class="[a-z -]+" href="#contact">聯絡我們/);
     assert.deepEqual(missing(done), [REMINDER, "服務或產品", "關於你的介紹"]);
   });
 
@@ -580,7 +594,7 @@ describe("客戶填的內容只會變成文字", () => {
     assert.deepEqual(srcs(site), ["/_z/stock/service-1.jpg"]);
     assert.ok(done.includes("「&lt;script&gt;alert(1)」"));
     assert.ok(site.includes("<title>&lt;script&gt;alert(1)</title>"));
-    assert.ok(site.includes("<h1><span>&lt;script&gt;alert(1)</span></h1>"));
+    assert.match(site, h1(["&lt;script&gt;alert\\(1\\)"]));
     assert.ok(site.includes(`<p class="lead">${lead}</p>`));
     assert.equal(count(site, row("聯絡方式", "&quot;&gt;&lt;script&gt;alert(2)&lt;/script&gt;&lt;a href=javascript:alert(2)&gt;")), 1);
   });
@@ -931,16 +945,42 @@ describe("每一頁的安全設定", () => {
   });
 
   it("樣式檔不載入任何外部資源", async () => {
-    for (const path of ["/_z/style.css", "/_z/site.css"]) {
+    for (const path of ["/_z/style.css", ...Object.keys(STYLES).map((style) => `/_z/site-${style}.css`)]) {
       const response = await send(BASE, path);
       assert.equal(response.status, 200);
       assert.match(response.headers["content-type"], /^text\/css/);
       assert.equal(response.headers["x-content-type-options"], "nosniff");
       assert.doesNotMatch(response.text, /url\(|@import|https?:|expression\(/i);
     }
-    assert.equal((await send(BASE, "/_z/site.css")).text, SITE_CSS);
-    // 沒有空白的長字（網址、一長串英數字）會自己折行，不會把版面撐破。
-    assert.ok(SITE_CSS.includes(":where(.site) :is(h1,h2,h3,p,li,dd,.brand-name){overflow-wrap:anywhere}"));
+    for (const style of Object.keys(STYLES)) {
+      // 沒有空白的長字（網址、一長串英數字）會自己折行，不會把版面撐破。
+      assert.ok(siteCss(style).includes(":where(.site) :is(h1,h2,h3,p,li,dd,dt,a){overflow-wrap:anywhere}"), style);
+    }
+  });
+
+  it("客戶網站的樣式一個風格一份：網址帶著風格，換了風格不會拿到快取裡舊的那一份", async () => {
+    const { slug, site } = await create({ prompt: PROMPTS.food });
+    const { style } = pickStyle("food", PROMPTS.food);
+    // 頁面只連到自己那個風格的樣式。
+    assert.deepEqual(hrefs(site).filter((link) => link.startsWith("/_z/site")), [`/_z/site-${style}.css`]);
+    for (const host of [BASE, `${slug}.${BASE}`]) {
+      for (const id of Object.keys(STYLES)) {
+        const response = await send(host, `/_z/site-${id}.css`);
+        assert.equal(response.status, 200, `${host} ${id}`);
+        assert.equal(response.text, siteCss(id));
+        assert.equal(response.headers["content-type"], "text/css; charset=utf-8");
+        assert.equal(response.headers["cache-control"], "public, max-age=300");
+        assert.equal(response.headers["set-cookie"], undefined);
+      }
+      // 沒有風格的舊網址、不認得的風格、大小寫不對、後面多接東西：都是 404，不會回別的風格的樣式。
+      for (const path of ["/_z/site.css", "/_z/site-.css", "/_z/site-nope.css", "/_z/site-NIGHT.css", "/_z/site-night.css/x", "/_z/site-night", "/_z/site-constructor.css", "/_z/site-__proto__.css"]) {
+        assert.equal((await send(host, path)).status, 404, `${host}${path}`);
+      }
+    }
+    // 內容換成另一種風格：頁面連到另一個網址，舊的那一份不會被拿來用。
+    const other = TEMPLATES.food.styles.find((id) => id !== style);
+    const html = await sitePage(normalize({ ...samples()[0], style: other }), HOME).text();
+    assert.ok(html.includes(`href="/_z/site-${other}.css"`) && !html.includes(`/_z/site-${style}.css`));
   });
 });
 
@@ -951,10 +991,10 @@ describe("分享預覽與小圖示", () => {
       '<meta property="og:type" content="website">',
       '<meta property="og:site_name" content="小巷咖啡">',
       '<meta property="og:title" content="小巷咖啡｜台南巷子裡的手沖咖啡與自家烘焙">',
-      // 這份範例沒有引言，說明改用副標。
-      '<meta property="og:description" content="台南巷子裡的手沖咖啡與自家烘焙">',
-      '<meta name="description" content="台南巷子裡的手沖咖啡與自家烘焙">',
-      `<meta name="theme-color" content="${THEME.terracotta.brand}">`,
+      // 說明用主標題下面的引言。
+      `<meta property="og:description" content="${samples()[0].hero.lead}">`,
+      `<meta name="description" content="${samples()[0].hero.lead}">`,
+      `<meta name="theme-color" content="${THEME[pickStyle("food", PROMPTS.food).palette].brand}">`,
       '<link rel="icon" href="/_z/icon.svg" type="image/svg+xml">',
     ]) {
       assert.equal(count(site, meta), 1, meta);
@@ -964,24 +1004,28 @@ describe("分享預覽與小圖示", () => {
     const plain = await create({ prompt: PROMPTS.none });
     assert.ok(plain.site.includes('<meta property="og:title" content="阿明的店">'));
     assert.ok(plain.site.includes(`<meta property="og:description" content="${PROMPTS.none}">`));
-    assert.ok(plain.site.includes(`<meta name="theme-color" content="${THEME.navy.brand}">`));
+    assert.ok(plain.site.includes(`<meta name="theme-color" content="${THEME[pickStyle("service", PROMPTS.none).palette].brand}">`));
   });
 
   it("沒有引言也沒有副標時，不放空的說明", async () => {
     const html = await sitePage(normalize({ name: "店", hero: { headline: ["標題"] } }), HOME).text();
     assert.ok(html.includes('<meta property="og:title" content="店">'));
     assert.doesNotMatch(html, /og:description|name="description"/);
+    // 沒有引言但有副標：說明改用副標。
+    const tagged = await sitePage(normalize({ name: "店", tagline: "巷子裡的店", hero: { headline: ["標題"] } }), HOME).text();
+    assert.ok(tagged.includes('<meta property="og:description" content="巷子裡的店">') && tagged.includes('<meta name="description" content="巷子裡的店">'));
     assert.deepEqual(Object.keys(THEME).sort(), Object.values(TEMPLATES).flatMap(({ palettes }) => palettes).sort());
     for (const { brand, on } of Object.values(THEME)) for (const color of [brand, on]) assert.match(color, /^#[0-9a-f]{6}$/);
   });
 
   it("小圖示：品牌色的底加上名稱的第一個字", async () => {
-    for (const [prompt, letter, palette, shape] of [
-      [PROMPTS.food, "小", "terracotta", "<circle "],
-      [PROMPTS.service, "晨", "navy", "<rect "],
-      [PROMPTS.portfolio, "林", "ink", "<circle "],
-      ["😀樂園 賣開心", "😀", "navy", "<rect "],
+    for (const [prompt, letter, template, shape] of [
+      [PROMPTS.food, "小", "food", "<circle "],
+      [PROMPTS.service, "晨", "service", "<rect "],
+      [PROMPTS.portfolio, "林", "portfolio", "<circle "],
+      ["😀樂園 賣開心", "😀", "service", "<rect "],
     ]) {
+      const { palette } = pickStyle(template, prompt);
       const { slug } = await create({ prompt });
       const response = await send(`${slug}.${BASE}`, "/_z/icon.svg");
       assert.equal(response.status, 200);
@@ -1011,15 +1055,15 @@ describe("分享預覽與小圖示", () => {
       assert.ok(icon.endsWith(`>${letter}</text></svg>`), prompt);
       assert.deepEqual(icon.match(/<[a-z!?/]+/gi), ["<svg", "<rect", "<text", "</text", "</svg"], prompt);
       assert.doesNotMatch(icon, /&(?!lt;|gt;|amp;|quot;|#39;)/, prompt);
-      // 頁首、頁尾的標誌也是同一個字。
-      assert.equal(count(site, `<span class="mark" aria-hidden="true">${letter}</span>`), 2, prompt);
+      // 網站上的名稱也轉成文字了。
+      assert.ok(site.includes(`${letter}`) && !/<script>alert|<b>/.test(site), prompt);
     }
   });
 
   it("小圖示直接由內容算出來，壞資料也不會出錯", async () => {
-    const svg = await siteIcon(normalize({ name: "<b>", template: "portfolio", palette: "plum", hero: { headline: ["標題"] } })).text();
-    assert.ok(svg.includes(`<circle cx="32" cy="32" r="32" fill="${THEME.plum.brand}"/>`));
-    assert.ok(svg.endsWith(`fill="${THEME.plum.on}">&lt;</text></svg>`));
+    const svg = await siteIcon(normalize({ name: "<b>", template: "portfolio", style: "wall", palette: "moss", hero: { headline: ["標題"] } })).text();
+    assert.ok(svg.includes(`<circle cx="32" cy="32" r="32" fill="${THEME.moss.brand}"/>`));
+    assert.ok(svg.endsWith(`fill="${THEME.moss.on}">&lt;</text></svg>`));
   });
 });
 
@@ -1364,8 +1408,8 @@ describe("照片：生成 → 上傳 → 客戶的網站", () => {
     // 第一個畫面：只有上傳的那一張，示意照片與標籤都不見了。
     const hero = part(html, "hero");
     assert.deepEqual(srcs(hero), [`/_z/photo/${id}`]);
-    assert.ok(hero.includes(`<figure class="photo"><img src="/_z/photo/${id}" alt="小巷咖啡的照片" width="920" height="1150" fetchpriority="high" decoding="async"></figure>`));
-    assert.doesNotMatch(hero, /示意圖|stock|emblem/);
+    assert.match(hero, new RegExp(`<figure class="photo[a-z -]*"><img src="/_z/photo/${id}" alt="小巷咖啡的照片" width="\\d+" height="\\d+" fetchpriority="high" decoding="async"></figure>`));
+    assert.doesNotMatch(hero, /示意圖|stock/);
     assert.ok(!html.includes("/_z/stock/food-1.jpg"));
     // 故事旁邊還是示意照片，標籤還在；整頁剩一個標籤。
     assert.deepEqual(srcs(part(html, "story")), ["/_z/stock/food-2.jpg"]);
@@ -1394,17 +1438,16 @@ describe("照片：生成 → 上傳 → 客戶的網站", () => {
     assert.deepEqual(srcs(part(html, "story")), [`/_z/photo/${ids.story}`]);
     assert.deepEqual(srcs(part(html, "gallery")), [`/_z/photo/${ids.gallery}`]);
     assert.deepEqual(srcs(part(html, "items")), [`/_z/photo/${ids.item}`]);
-    assert.ok(part(html, "gallery").includes('<h2 id="gallery">店內照片</h2>'));
-    // 品項：有照片的那一張卡片是「司康」，另外兩張還是圖示。
-    assert.match(part(html, "items"), new RegExp(`<div class="tile has-photo"><figure class="photo"><img src="/_z/photo/${ids.item}" alt="司康"[^>]*></figure></div>\\s*<div class="card-body"><h3>司康</h3>`));
-    assert.equal(count(part(html, "items"), '<div class="tile" aria-hidden="true">'), 2);
+    assert.match(part(html, "gallery"), /<h2 id="gallery"[^>]*>店內照片<\/h2>/);
+    // 品項：只有「司康」有照片，另外兩項沒有，也不留空的框。
+    assert.match(part(html, "items"), new RegExp(`<figure class="photo[a-z -]*"><img src="/_z/photo/${ids.item}" alt="司康"[^>]*></figure>`));
+    assert.equal(count(part(html, "items"), "<figure"), 1);
+    assert.equal(count(part(html, "items"), "<h3"), 3);
     // 整頁四張圖都是上傳的，沒有示意照片，也就沒有標籤。
     assert.equal(count(html, "<img "), 4);
     assert.doesNotMatch(html, /示意圖|stock-tag|\/_z\/stock\/| stock"/);
-    // 區塊順序：特色 → 品項 → 照片 → 故事 → 來店資訊，選單多一個「照片」。
-    const order = ["features", "items", "gallery", "story", "contact"].map((id) => html.indexOf(`aria-labelledby="${id}"`));
-    assert.ok(order.every((index) => index > 0));
-    assert.deepEqual(order, [...order].sort((a, b) => a - b));
+    // 五個區塊都在，順序跟著風格；選單多一個「照片」。
+    inOrder(html, content.style, ["features", "items", "gallery", "story", "contact"]);
     assert.ok(html.includes('<a href="#gallery">照片</a>'));
     for (const link of hrefs(html).filter((link) => !link.startsWith("tel:"))) assert.match(link, FIXED);
 
@@ -1442,9 +1485,8 @@ describe("照片：生成 → 上傳 → 客戶的網站", () => {
     const html = await visit(site);
     const hero = part(html, "hero");
     assert.deepEqual(srcs(hero), [`/_z/photo/${idOf(content.photos.hero)}`]);
-    assert.ok(hero.includes('<div class="hero-media"><figure class="photo">') && hero.includes('<div class="panel">'));
     assert.deepEqual(srcs(part(html, "items")), [`/_z/photo/${idOf(content.items.list[0].photo)}`]);
-    assert.equal(count(part(html, "items"), '<div class="shot blank" aria-hidden="true">'), 2);
+    assert.equal(count(part(html, "items"), "<figure"), 1);
     // 只剩故事旁邊那一張示意照片。
     assert.deepEqual(srcs(part(html, "story")), ["/_z/stock/service-2.jpg"]);
     assert.equal(count(html, "示意圖"), 1);
@@ -1459,13 +1501,12 @@ describe("照片：生成 → 上傳 → 客戶的網站", () => {
     const gallery = stored(site.slug).photos.gallery.map(idOf);
     const html = await visit(site);
     assert.deepEqual(srcs(part(html, "gallery")), gallery.map((id) => `/_z/photo/${id}`));
-    assert.ok(part(html, "gallery").includes('<h2 id="gallery">作品</h2>'));
-    assert.ok(part(html, "gallery").includes('<ul class="shots count-2">'));
+    assert.match(part(html, "gallery"), /<h2 id="gallery"[^>]*>作品<\/h2>/);
+    assert.equal(count(part(html, "gallery"), '<figure class="photo'), 2);
     assert.ok(html.indexOf('aria-labelledby="gallery"') < html.indexOf('aria-labelledby="items"'));
     // 第一顆按鈕帶去作品。
-    assert.match(part(html, "hero"), /<a class="button" href="#gallery">看作品/);
+    assert.match(part(html, "hero"), /<a class="[a-z -]+" href="#gallery">看作品/);
     assert.doesNotMatch(html, /示意圖|\/_z\/stock\//);
-    assert.ok(html.includes('<div class="disc"'));
   });
 
   it("個人作品就算內容被硬塞示意照片，也不會顯示；餐飲的品項與相簿也不放示意照片", async () => {
@@ -1481,7 +1522,6 @@ describe("照片：生成 → 上傳 → 客戶的網站", () => {
       });
       const html = await visit(site);
       assert.doesNotMatch(html, /<img|<figure|示意圖|\/_z\/stock\/|has-photo/, ref);
-      assert.ok(html.includes('<div class="disc"'));
       assert.ok(!section(html, "gallery"));
     }
     // 直接呼叫 normalize() 與畫面也一樣。
@@ -1501,9 +1541,9 @@ describe("照片：生成 → 上傳 → 客戶的網站", () => {
     });
     const html = await visit(food);
     assert.doesNotMatch(html, /<img|示意圖|\/_z\/stock\//);
-    // 沒有照片時回到原本的設計：拱門招牌與圖示。
-    assert.ok(html.includes('<div class="emblem"'));
-    assert.equal(count(html, '<svg class="icon"'), 3);
+    // 沒有照片時版面照樣完整：三個品項都在，沒有空的相框。
+    assert.equal(count(part(html, "items"), "<h3"), 3);
+    assert.doesNotMatch(html, /<figure/);
   });
 
   it("內容裡的照片被寫成網址或亂七八糟的字：一個都不會變成 src", async () => {
@@ -1581,7 +1621,6 @@ describe("照片：生成 → 上傳 → 客戶的網站", () => {
       const html = await visit(site);
       assert.deepEqual(srcs(html), [], label);
       assert.doesNotMatch(html, /<img|<figure|evil\.test|onerror|示意圖|has-photo/, label);
-      assert.ok(html.includes('<div class="emblem"'), label);
     }
     // 一整批混在相簿裡：只有寫對的那一個留下來，其他都不見。
     force(site.slug, { ...content, photos: { hero: HOSTILE[0], story: HOSTILE[9], gallery: [...HOSTILE.slice(0, 4), `upload:${real}`, ...HOSTILE.slice(4)] } });
@@ -1670,13 +1709,12 @@ describe("照片：生成 → 上傳 → 客戶的網站", () => {
     assert.deepEqual(srcs(part(html, "items")), [`/_z/photo/${item}`]);
     assert.equal((await send(`${site.slug}.${BASE}`, `/_z/photo/${item}`)).status, 200);
 
-    // 拿掉封面的示意照片：回到原本的拱門招牌，故事旁邊那一張不變。
+    // 拿掉封面的示意照片：第一個畫面沒有照片也沒有空框，故事旁邊那一張不變。
     assert.equal((await remove(site, "hero", { was: "stock:food-1" })).status, 303);
     assert.equal(stored(site.slug).photos.hero, "");
     html = await visit(site);
     assert.deepEqual(srcs(part(html, "hero")), []);
     assert.doesNotMatch(part(html, "hero"), /<img|<figure|示意圖|has-photo/);
-    assert.ok(html.includes('<div class="emblem"'));
     assert.deepEqual(srcs(part(html, "story")), ["/_z/stock/food-2.jpg"]);
     assert.equal(count(html, "示意圖"), 1);
     // 示意照片的檔案是共用的，當然還在。
@@ -1940,19 +1978,33 @@ describe("normalize()：所有內容的唯一關卡", () => {
     }
   });
 
-  it("版型、配色、圖示只能從清單裡選", () => {
+  it("版型、風格、配色、圖示只能從清單裡選", () => {
     assert.deepEqual(Object.keys(TEMPLATES), ["food", "service", "portfolio"]);
+    const first = (template) => STYLES[defaultStyle(template)].palettes[0];
     for (const template of ["", "blog", "FOOD", "constructor", "__proto__", "toString", 1, null, ["blog"], {}]) {
-      const content = normalize({ ...minimal, template, palette: "forest" });
-      assert.equal(content.template, "service");
-      assert.equal(content.palette, "navy");
+      const content = normalize({ ...minimal, template, style: "night", palette: "washi" });
+      assert.deepEqual([content.template, content.style, content.palette], ["service", defaultStyle("service"), first("service")]);
     }
-    for (const [template, { palettes }] of Object.entries(TEMPLATES)) {
-      assert.equal(palettes.length, 2);
-      for (const palette of palettes) assert.equal(normalize({ ...minimal, template, palette }).palette, palette);
-      // 別的版型的配色、自己編的配色都換回該版型的第一個。
-      for (const palette of ["", "red", "#ff0000", "p-ink x", 3, null, ...Object.values(TEMPLATES).flatMap((other) => other.palettes).filter((name) => !palettes.includes(name))]) {
-        assert.equal(normalize({ ...minimal, template, palette }).palette, palettes[0]);
+    // 每個風格只屬於一個版型；每個配色只屬於一個風格。
+    assert.deepEqual(Object.values(TEMPLATES).flatMap(({ styles }) => styles).sort(), Object.keys(STYLES).sort());
+    assert.deepEqual(Object.values(STYLES).flatMap(({ palettes }) => palettes).sort(), Object.keys(PALETTES).sort());
+    for (const [template, { styles, palettes }] of Object.entries(TEMPLATES)) {
+      assert.ok(styles.length >= 2, template);
+      assert.equal(styles[0], defaultStyle(template));
+      assert.deepEqual(palettes, styles.flatMap((style) => STYLES[style].palettes));
+      for (const style of styles) {
+        const own = STYLES[style].palettes;
+        assert.ok(own.length >= 2 && STYLES[style].label && STYLES[style].blurb && MODULES[style], style);
+        for (const palette of own) assert.deepEqual(normalize({ ...minimal, template, style, palette }), normalize(normalize({ ...minimal, template, style, palette })));
+        for (const palette of own) assert.equal(normalize({ ...minimal, template, style, palette }).palette, palette);
+        // 別的風格的配色、自己編的配色都換回這個風格的第一個。
+        for (const palette of ["", "red", "#ff0000", "p-ink x", 3, null, ...Object.keys(PALETTES).filter((name) => !own.includes(name))]) {
+          assert.deepEqual([normalize({ ...minimal, template, style, palette }).style, normalize({ ...minimal, template, style, palette }).palette], [style, own[0]], `${style} ${palette}`);
+        }
+      }
+      // 別的版型的風格、自己編的風格都換回這個版型的第一個。
+      for (const style of ["", "nope", "VERTICAL", "s-night x", 3, null, ["night"], {}, "constructor", "__proto__", ...Object.keys(STYLES).filter((name) => !styles.includes(name))]) {
+        assert.equal(normalize({ ...minimal, template, style }).style, styles[0], `${template} ${String(style)}`);
       }
     }
     const icons = ["cup", "nope", "<svg onload=alert(1)>", "constructor", "__proto__", "", 7, null, { toString: () => "cup" }];
@@ -1966,16 +2018,17 @@ describe("normalize()：所有內容的唯一關卡", () => {
   it("版型、配色、圖示一定要是字串：陣列或物件轉成字串後對得上也不算", () => {
     const named = (name) => [[name], [[name]], { toString: () => name }, { valueOf: () => name, toString: () => name }, new String(name)];
     for (const template of [...named("food"), ...named("portfolio")]) {
-      const content = normalize({ ...minimal, template, palette: "terracotta" });
-      assert.deepEqual([content.template, content.palette], ["service", "navy"]);
+      const content = normalize({ ...minimal, template, palette: "aizome" });
+      assert.deepEqual([content.template, content.palette], ["service", "signal"]);
     }
-    for (const palette of named("terracotta")) assert.equal(normalize({ ...minimal, template: "food", palette }).palette, "forest");
-    for (const palette of named("teal")) assert.equal(normalize({ ...minimal, palette }).palette, "navy");
+    for (const palette of named("aizome")) assert.equal(normalize({ ...minimal, template: "food", palette }).palette, "washi");
+    for (const palette of named("blueprint")) assert.equal(normalize({ ...minimal, palette }).palette, "signal");
+    for (const style of named("night")) assert.equal(normalize({ ...minimal, template: "food", style }).style, "vertical");
     const content = normalize({ ...minimal, items: { list: named("cup").map((icon) => ({ name: "品項", icon })) } });
     assert.deepEqual(content.items.list.map((item) => item.icon), ["", "", "", "", ""]);
     // 經過 JSON 存進資料庫再讀出來，型別也還是字串。
-    const stored = JSON.parse(JSON.stringify(normalize({ ...minimal, template: ["food"], palette: ["terracotta"] })));
-    assert.deepEqual([stored.template, stored.palette], ["service", "navy"]);
+    const stored = JSON.parse(JSON.stringify(normalize({ ...minimal, template: ["food"], style: ["night"], palette: ["aizome"] })));
+    assert.deepEqual([stored.template, stored.style, stored.palette], ["service", "ticket", "signal"]);
   });
 
   it("每個欄位都有長度上限", () => {
@@ -1995,7 +2048,8 @@ describe("normalize()：所有內容的唯一關卡", () => {
       typeof value === "string" ? [...value].length : Array.isArray(value) ? value.map(lengths) : Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, lengths(entry)]));
     assert.deepEqual(lengths(content), {
       template: 7,
-      palette: 4,
+      style: 6,
+      palette: 6,
       name: 24,
       tagline: 40,
       hero: { eyebrow: 30, headline: [16], lead: 90 },
@@ -2043,7 +2097,7 @@ describe("normalize()：所有內容的唯一關卡", () => {
       items: { list: [{ name: "品項", image: "https://evil.test/x.png", url: "https://evil.test", html: "<b>x</b>" }] },
       info: [{ label: "電話", value: "0912", href: "javascript:alert(1)" }],
     });
-    assert.deepEqual(Object.keys(content), ["template", "palette", "name", "tagline", "hero", "features", "items", "story", "info", "contact", "photos", "missing"]);
+    assert.deepEqual(Object.keys(content), ["template", "style", "palette", "name", "tagline", "hero", "features", "items", "story", "info", "contact", "photos", "missing"]);
     assert.deepEqual(Object.keys(content.hero), ["eyebrow", "headline", "lead"]);
     assert.deepEqual(Object.keys(content.items.list[0]), ["name", "icon", "note", "text", "tags", "photo"]);
     // 沒有 image、url 這種欄位；照片只有 photos 與品項的 photo，而且只收代號（見下面「照片」的測試）。
@@ -2253,7 +2307,10 @@ describe("generate()：模擬生成", () => {
   it("範例文案對應的是範例介紹，不是客戶實際寫的話：關鍵字對到就整份拿去用，所以一定標成模擬", async () => {
     const a = await generate({}, { prompt: "阿嬤的麵店，在基隆賣乾麵" });
     const b = await generate({}, { prompt: PROMPTS.food });
-    assert.deepEqual(a, b);
+    // 文案是同一份範例；風格與配色跟著各自那段話走，所以兩家店長得不一樣。
+    const plain = ({ content: { style, palette, ...rest }, ...other }) => ({ ...other, content: rest });
+    assert.deepEqual(plain(a), plain(b));
+    assert.deepEqual({ style: a.content.style, palette: a.content.palette }, pickStyle("food", "阿嬤的麵店，在基隆賣乾麵"));
     assert.equal(a.simulated, true);
     assert.equal(a.content.name, "小巷咖啡");
     assert.equal((await generate({}, { prompt: PROMPTS.none })).simulated, true);
@@ -2278,7 +2335,8 @@ describe("generate()：模擬生成", () => {
     assert.deepEqual(none.hero, { eyebrow: "", headline: ["阿明的店"], lead: PROMPTS.none });
     assert.deepEqual([none.features.list, none.items.list, none.story.text, none.info], [[], [], "", []]);
     assert.equal((await pick("，。！")).name, "我的網站");
-    assert.deepEqual((await pick(PROMPTS.food)).palette, "terracotta");
+    const picked = await pick(PROMPTS.food);
+    assert.deepEqual({ style: picked.style, palette: picked.palette }, pickStyle("food", PROMPTS.food));
     // 名稱與引言依「字」切，不會把表情符號切成一半。
     const emoji = await pick(`${"一".repeat(15)}😀二三 ${"😀".repeat(200)}`);
     assert.equal(emoji.name, `${"一".repeat(15)}😀`);

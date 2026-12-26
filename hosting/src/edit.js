@@ -1,11 +1,12 @@
 import { LIMITS, TEMPLATES, text } from "./content.js";
 import { ICONS } from "./icons.js";
+import { PALETTES as PALETTE_DATA, STYLES } from "./styles.js";
 
 // 修改網站的表單：內容 ↔ 表單欄位，以及「這次改了什麼」的清單。都是純函式，不碰資料庫。
 //
 // 表單沒有任何照片的欄位。品項的照片跟著「第幾格」走：第 N 格原本是哪個品項，它的照片就留在那一格，
 // 換順序時一起移動（parseFields() 從原本的內容拿，不看表單）；saveDraft() 會再檢查一次。
-// 表單欄位的名稱：name、tagline、palette、hero.*、features.*、features.<格>.*、items.*、items.<格>.*、
+// 表單欄位的名稱：name、tagline、style、palette、hero.*、features.*、features.<格>.*、items.*、items.<格>.*、
 // story.*、contact.*、info.<格>.*、missing.<格>.drop、basis。
 // 資訊列的「項目」是下拉選單（info.<格>.label：INFO_LABELS 其中一個，或 "custom"），選「自己寫」時才看 info.<格>.custom。
 
@@ -18,7 +19,8 @@ export const WORDS = {
   portfolio: { features: "合作方式", items: "接案項目", story: "關於我", contact: "聯絡" },
 };
 
-export const PALETTES = { forest: "森林綠", terracotta: "磚紅", navy: "深藍", teal: "藍綠", ink: "墨黑", plum: "深紫" };
+// 配色給客戶看的名稱（資料在 src/styles.js）。
+export const PALETTES = Object.fromEntries(Object.entries(PALETTE_DATA).map(([name, { label }]) => [name, label]));
 
 export const ICON_NAMES = {
   cup: "杯子",
@@ -70,7 +72,7 @@ const place = (slot, count) => String(Math.min(slot, count) + 1);
 
 // 內容 → 表單欄位（全部是字串）。空的格子也有欄位，順序預設見 place()。
 export function toFields(content) {
-  const fields = { palette: content.palette };
+  const fields = { style: content.style, palette: content.palette };
   for (const [name, , get] of scalars(WORDS[content.template])) fields[name] = get(content);
   for (const i of range(L.features.rows)) {
     const row = content.features.list[i];
@@ -147,8 +149,12 @@ export function parseFields(form, source) {
   if (!value.name) errors.name = "名稱一定要寫。";
   if (!range(L.hero.lines).some((i) => value[`hero.headline.${i}`])) errors["hero.headline.0"] = "主標題至少要寫一行。";
 
-  const palettes = TEMPLATES[source.template].palettes;
-  const palette = palettes.includes(form.get("palette")) ? form.get("palette") : source.palette;
+  // 風格：只能是這個版型的其中一個，其他的值當作沒換。
+  // 配色：要是「選到的那個風格」的配色。換了風格而配色還是舊風格的（或沒選），就用新風格的第一個配色。
+  const style = TEMPLATES[source.template].styles.includes(form.get("style")) ? form.get("style") : source.style;
+  fields.style = style;
+  const palettes = STYLES[style].palettes;
+  const palette = palettes.includes(form.get("palette")) ? form.get("palette") : style === source.style ? source.palette : palettes[0];
   fields.palette = palette;
 
   const features = [];
@@ -204,6 +210,7 @@ export function parseFields(form, source) {
   const head = (block) => ({ eyebrow: value[`${block}.eyebrow`], title: value[`${block}.title`], lead: value[`${block}.lead`] });
   const content = {
     template: source.template,
+    style,
     palette,
     name: value.name,
     tagline: value.tagline,
@@ -301,6 +308,7 @@ export function describeChanges(before, after) {
       lines: [
         ...changed("名稱", before.name, after.name),
         ...changed("一句話介紹", before.tagline, after.tagline),
+        ...(before.style === after.style ? [] : [`整個網站的風格從「${STYLES[before.style].label}」換成「${STYLES[after.style].label}」：版面、字體和照片的排法都會不一樣，內容不變`]),
         ...(before.palette === after.palette ? [] : [`配色從「${PALETTES[before.palette]}」改成「${PALETTES[after.palette]}」`]),
       ],
     },

@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import { LIMITS, normalize, TEMPLATES } from "../src/content.js";
+import { LIMITS, normalize, palettesOf, TEMPLATES } from "../src/content.js";
 import { merge } from "../src/drafts.js";
 import { carryOver, CUSTOM, describeChanges, INFO_LABELS, PALETTES, parseFields, toFields, WORDS } from "../src/edit.js";
 import { editPage, when } from "../src/edit-pages.js";
@@ -299,8 +299,8 @@ describe("修改表單：原樣送回來，內容一個字都不變", () => {
     const moved = parseFields(form({ "items.4.order": "1", "items.0.photo": `upload:${"c".repeat(32)}`, "photos.hero": `upload:${"c".repeat(32)}` }), content).content;
     assert.deepEqual(moved.items.list.map((item) => item.photo), [`upload:${"b".repeat(32)}`, "", `upload:${"a".repeat(32)}`, "", "", ""]);
     assert.deepEqual(moved.photos, content.photos);
-    // 圖示、配色只能從清單選；版型不能換。
-    const picked = parseFields(form({ "items.0.icon": "<svg>", "items.1.icon": "star", palette: "navy", template: "portfolio" }), content).content;
+    // 圖示、配色只能從清單選（別的風格的配色不算）；版型不能換。
+    const picked = parseFields(form({ "items.0.icon": "<svg>", "items.1.icon": "star", palette: "ember", template: "portfolio" }), content).content;
     assert.deepEqual([picked.items.list[0].icon, picked.items.list[1].icon, picked.palette, picked.template], ["", "star", content.palette, "food"]);
   });
 
@@ -309,13 +309,13 @@ describe("修改表單：原樣送回來，內容一個字都不變", () => {
     assert.deepEqual(describeChanges(before, structuredClone(before)), []);
     const after = structuredClone(before);
     after.name = "新的名字";
-    after.palette = "forest";
+    after.palette = palettesOf(before)[2];
     after.hero.headline = ["只剩一行"];
     after.items.list = [after.items.list[1], { ...after.items.list[0], text: "新的說明" }, after.items.list[2], { ...after.items.list[3], name: "改名了" }, after.items.list[5], { name: "新品項", icon: "", note: "", text: "", tags: [], photo: "" }];
     after.info = after.info.slice(1);
     after.missing = ["電話"];
     const lines = Object.fromEntries(describeChanges(before, normalize(after)).map((group) => [group.title, group.lines]));
-    assert.deepEqual(lines["基本資料"], [`名稱從「測試 & <b>"店"</b> 'x'」改成「新的名字」`, "配色從「磚紅」改成「森林綠」"]);
+    assert.deepEqual(lines["基本資料"], [`名稱從「測試 & <b>"店"</b> 'x'」改成「新的名字」`, `配色從「${PALETTES[before.palette]}」改成「${PALETTES[after.palette]}」`]);
     assert.deepEqual(lines["第一個畫面"], ["主標題從「第一行／第二行 & 更多／第三行」改成「只剩一行」"]);
     assert.ok(lines["品項"].includes("拿掉了「品項 5」"));
     assert.ok(lines["品項"].includes("加了「新品項」"));
@@ -356,12 +356,12 @@ describe("修改 → 草稿 → 預覽 → 發布", () => {
   let start;
   let publicBefore;
   let token;
-  // 換成這個版型的另一種配色。
+  // 換成同一種風格的另一種配色。
   let palette;
   before(async () => {
     site = await create(PROMPTS.food, { contact: "IG：@alleycoffee" });
     start = state(site.slug);
-    palette = TEMPLATES.food.palettes.find((name) => name !== start.content.palette);
+    palette = palettesOf(start.content).find((name) => name !== start.content.palette);
     publicBefore = (await send(site.host)).text;
   });
 
@@ -378,10 +378,11 @@ describe("修改 → 草稿 → 預覽 → 發布", () => {
     assert.doesNotMatch(page.headers["content-security-policy"], /script-src|unsafe/);
     assert.match(page.headers["content-security-policy"], /^default-src 'none'; .*form-action 'self'/);
     assert.doesNotMatch(page.text, /<script|\son[a-z]+=|javascript:|\sstyle=/i);
-    // 表單沒有任何照片或版型的欄位；配色只有這個版型的兩種。
+    // 表單沒有任何照片或版型的欄位；風格只有這個版型的幾種，配色是這些風格各自的。
     const names = [...formFields(page.text, `/edit/${site.slug}`).keys()];
     assert.equal(names.some((name) => /photo|template|src|html|css/.test(name)), false);
     assert.deepEqual([...page.text.matchAll(/name="palette" value="([a-z]+)"/g)].map((match) => match[1]), TEMPLATES.food.palettes);
+    assert.deepEqual([...page.text.matchAll(/name="style" value="([a-z]+)"/g)].map((match) => match[1]), TEMPLATES.food.styles);
     assert.equal(page.text.includes("upload:") || page.text.includes("stock:"), false);
     // 每個文字欄位都寫了上限。
     assert.ok(page.text.includes(`name="name" maxlength="${LIMITS.name}"`));
@@ -469,7 +470,7 @@ describe("修改 → 草稿 → 預覽 → 發布", () => {
     assert.ok(preview.text.includes("<strong>預覽，還沒發布</strong>"));
     assert.ok(preview.text.includes(`<a href="${HOME}/edit/${site.slug}/review">回去發布或繼續修改</a>`));
     // 內容是草稿的：新的名稱、配色、品項；客戶寫的 <b> 只是文字。
-    assert.ok(preview.text.includes(`<div class="site t-food p-${palette}">`));
+    assert.ok(preview.text.includes(`<div class="site s-${start.content.style} t-food p-${palette}">`));
     assert.ok(preview.text.includes("小巷咖啡館") && preview.text.includes("可頌") && preview.text.includes("台南市中西區"));
     assert.ok(preview.text.includes("巷子裡的 &lt;b&gt;咖啡&lt;/b&gt;"));
     assert.ok(!preview.text.includes("<b>"));
@@ -1059,7 +1060,7 @@ describe("照片與修改", () => {
   it("從表單加一列「電話」：網站上那一列可以直接點，也多一顆「撥打電話」；營業時間寫成數字不會變成電話", async () => {
     const site = await create(PROMPTS.portfolio);
     const before = (await send(site.host)).text;
-    assert.ok(!before.includes('class="contact"'));
+    assert.ok(!before.includes('<section class="contact'));
     const page = await get(site, `/edit/${site.slug}`);
     assert.ok(page.text.includes("這一區現在不會出現在網站上，因為一列資訊都沒有。"));
     const fields = formFields(page.text, `/edit/${site.slug}`);
@@ -1076,7 +1077,7 @@ describe("照片與修改", () => {
     assert.deepEqual(state(site.slug).content.info, [{ label: "電話", value: "0912-345-678" }, { label: "營業時間", value: "0900-1800" }]);
     const html = (await send(site.host)).text;
     assert.ok(html.includes(`<div><dt>電話</dt><dd><a href="tel:0912345678">0912-345-678</a></dd></div><div><dt>營業時間</dt><dd>0900-1800</dd></div>`));
-    assert.ok(html.includes(`<a class="button" href="tel:0912345678">撥打電話`));
+    assert.match(html, /<a class="[a-z -]+" href="tel:0912345678">撥打電話/);
     assert.equal(html.split('href="tel:').length - 1, 2);
     // 再打開表單：選中的是「電話」；原樣送回，什麼都沒變。
     const again = await get(site, `/edit/${site.slug}`);
@@ -1251,7 +1252,7 @@ describe("頁面本身", () => {
     const render = (label, value) => {
       const content = normalize({ ...base, info: [{ label, value }] });
       const html = siteBody(content, HOME);
-      const box = html.slice(html.indexOf('<section class="contact"'), html.indexOf("<footer"));
+      const box = html.slice(html.indexOf('<section class="contact'), html.indexOf("<footer"));
       return { hrefs: [...box.matchAll(/<a[^>]* href="([^"]*)"/g)].map((match) => match[1]), dt: /<dt>([^<]*)<\/dt>/.exec(box)[1], dd: /<dd>([\s\S]*?)<\/dd>/.exec(box)[1], box };
     };
     // [項目, 內容, 網址, 顯示的字]
@@ -1347,14 +1348,15 @@ describe("頁面本身", () => {
       const { hrefs, dd, box } = render(label, value);
       assert.deepEqual(hrefs, [], `${label} ${value}`);
       assert.equal(dd, escape(content.info[0].value), `${label} ${value}`);
-      assert.doesNotMatch(box, /<a |class="button"| href="| onclick="/, `${label} ${value}`);
+      assert.doesNotMatch(box, /<a | href="| onclick="/, `${label} ${value}`);
     }
     // 好幾列都認得出來：每一列各自是連結，按鈕只有一顆（第一個）。時間那一列不是連結。
     const many = normalize({ ...base, info: [{ label: "營業時間", value: "0900-1800" }, { label: "電話", value: "0912-345-678" }, { label: "LINE", value: "@alley" }, { label: "IG", value: "alley.coffee" }] });
     const html = siteBody(many, HOME);
-    const contact = html.slice(html.indexOf('<section class="contact"'), html.indexOf("<footer"));
-    assert.deepEqual([...contact.matchAll(/ href="([^"]*)"/g)].map((match) => match[1]), ["tel:0912345678", "tel:0912345678", "https://line.me/R/ti/p/@alley", "https://www.instagram.com/alley.coffee/"]);
-    assert.ok(contact.includes(`<a class="button" href="tel:0912345678">撥打電話`));
+    const contact = html.slice(html.indexOf('<section class="contact'), html.indexOf("<footer"));
+    // 按鈕放在資訊列的前面還是後面由風格決定，所以不比順序。
+    assert.deepEqual([...contact.matchAll(/ href="([^"]*)"/g)].map((match) => match[1]).sort(), ["tel:0912345678", "tel:0912345678", "https://line.me/R/ti/p/@alley", "https://www.instagram.com/alley.coffee/"].sort());
+    assert.match(contact, /<a class="[a-z -]+" href="tel:0912345678">撥打電話/);
     assert.ok(contact.includes("<dt>營業時間</dt><dd>0900-1800</dd>"));
     // 對外的連結有 rel；整頁的 href 除了頁內錨點與回後台，就只有上面這幾個。
     assert.equal(contact.split('rel="noopener noreferrer"').length - 1, 2);
@@ -1445,7 +1447,7 @@ describe("頁面本身", () => {
   it("不會出現在網站上的那一區：打開就先說為什麼、要加什麼", async () => {
     const content = normalize({ ...rich("portfolio"), info: [], features: { ...rich("portfolio").features, list: [] }, story: { ...rich("portfolio").story, text: "" } });
     const html = await editPage({ slug: "site-abcdefgh", source: content, basis: "1.0", draft: false, fields: toFields(content), errors: {} }).text();
-    assert.ok(!siteBody(content, HOME).includes('class="contact"'));
+    assert.ok(!siteBody(content, HOME).includes('<section class="contact'));
     assert.ok(html.includes(`<summary><span>聯絡</span><span class="sub">現在不會出現在網站上</span></summary>\n<p class="absent">「聯絡」這一區現在不會出現在網站上，因為一列資訊都沒有。在下面按「＋ 加一列」，加上電話、地址或營業時間就會出現。</p>`));
     assert.ok(html.includes(`<p class="absent">「合作方式」這一區現在不會出現在網站上，因為一項都還沒有。`));
     assert.ok(html.includes(`<p class="absent">「關於我」這一區現在不會出現在網站上，因為還沒有內文。`));

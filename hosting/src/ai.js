@@ -1,4 +1,4 @@
-import { normalize, TEMPLATES } from "./content.js";
+import { normalize, palettesOf, TEMPLATES } from "./content.js";
 import { deriveName, RULES } from "./generate.js";
 import { addressLike, contactLike, fold, grounded, hoursLike, literal, makeSource, sharesWords, squash, violations } from "./grounding.js";
 import { ICONS } from "./icons.js";
@@ -103,7 +103,7 @@ export const EXAMPLE = {
   prompt: "我在台南巷子裡的老屋開咖啡店，叫小巷咖啡，賣手沖咖啡和自己烤的司康，週一公休",
   output: {
     template: "food",
-    palette: "terracotta",
+    palette: "washi",
     name: "小巷咖啡",
     tagline: "台南巷子裡的手沖咖啡與司康",
     hero: { eyebrow: "台南 · 咖啡店", headline: ["轉進巷子，", "喝杯手沖。"], lead: "" },
@@ -511,7 +511,8 @@ export const EDIT_REPLIES = {
   broken: "這份網站內容讀不出來，沒有辦法修改。",
 };
 
-export function editSystemPrompt(template) {
+// palettes：這個網站可以選的配色（它那個風格的清單）；沒給就列出這個版型全部的。
+export function editSystemPrompt(template, palettes = TEMPLATES[template].palettes) {
   const max = limits();
   return [
     "你是一頁式網站的修改助手。客戶已經有網站，現在用一句話說想改什麼。你只輸出一個 JSON 物件，不要有其他文字，不要用 Markdown。",
@@ -523,7 +524,7 @@ export function editSystemPrompt(template) {
     "",
     "ops 只能用這些：",
     `{"op":"set","field":F,"value":V}：改文字，空字串代表清空。F 只能是：${Object.keys(FIELDS).join("、")}。hero.headline 與 story.quote 的 V 是字串陣列（最多 ${max.hero.lines} 行，主標題每行最多 8 個字），其他是字串。`,
-    `{"op":"palette","value":P}：換配色。P 只能是：${TEMPLATES[template].palettes.join("、")}。`,
+    `{"op":"palette","value":P}：換配色。P 只能是：${palettes.join("、")}。`,
     `{"op":"item.add","value":{"name":"…","icon":"…","note":"…","text":"…","tags":[]}}：新增品項（最多 ${max.items.count} 個）。icon 只能是：${ICONS.join("、")}，或空字串。`,
     `{"op":"item.set","name":現有品項的名稱,"field":"name、icon、note、text、tags 之一","value":V}、{"op":"item.remove","name":…}、{"op":"item.move","name":…,"to":第幾個（從 1 開始）}`,
     `{"op":"feature.add","value":{"title":"…","text":"…"}}（最多 ${max.features.count} 個）、{"op":"feature.set","title":現有特色的標題,"field":"title 或 text","value":V}、{"op":"feature.remove","title":…}、{"op":"feature.move","title":…,"to":第幾個}`,
@@ -665,8 +666,8 @@ function applyOps(draft, ops, { max, check, message }) {
         break;
       }
       case "palette":
-        if (typeof op.value === "string" && TEMPLATES[draft.template].palettes.includes(op.value)) draft.palette = op.value;
-        else fail(`配色沒有改：這個版型可以選的是 ${TEMPLATES[draft.template].palettes.join("、")}`);
+        if (typeof op.value === "string" && palettesOf(draft).includes(op.value)) draft.palette = op.value;
+        else fail(`配色沒有改：這個風格可以選的是 ${palettesOf(draft).join("、")}`);
         break;
       case "item.add": {
         const value = isObject(op.value) ? op.value : {};
@@ -831,7 +832,7 @@ export async function proposeEdit(env, content, message) {
   const { value, reason, meta } = await ask(
     env,
     [
-      { role: "system", content: editSystemPrompt(base.template) },
+      { role: "system", content: editSystemPrompt(base.template, palettesOf(base)) },
       { role: "user", content: `目前的網站內容：\n${JSON.stringify(editable(base))}\n\n客戶說：\n${quote(said)}` },
     ],
     { schema: EDIT_SCHEMA, maxTokens: EDIT_TOKENS, accept: (parsed) => (["ok", "clarify", "unsupported"].includes(parsed.status) ? parsed : null) },

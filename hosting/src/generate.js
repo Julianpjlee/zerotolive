@@ -1,6 +1,7 @@
 import { generateWithAI } from "./ai.js";
 import { normalize, TEMPLATES } from "./content.js";
 import { STOCK } from "./stock.js";
+import { pickStyle, STYLES } from "./styles.js";
 
 // 把客戶的一兩句話變成整個網站的內容。
 //
@@ -21,42 +22,43 @@ export const RULES = [
   "主標題自己斷行，每行不超過 8 個字。用繁體中文，句子短，語氣自然，不要誇大，不要用英文裝飾。",
 ];
 
-// 範例也遵守 RULES：每件事最多出現兩次，沒有新的事可以說的欄位就留空。
+// 範例也遵守 RULES：不寫查證得了的事實（價格、電話、地址、得獎、數字），每件事最多出現兩次。
+// 文案寫得比「範例介紹」多一點（怎麼做、為什麼做），頁面才不會空空的；多寫的都是態度與做法的描述，不是可以查證的事實。
 const SAMPLES = [
   {
     match: /咖啡|甜點|餐|吃|飲|茶|麵|烘焙|早午餐|小吃|酒/,
     content: {
       template: "food",
-      palette: "terracotta",
+      palette: "washi",
       name: "小巷咖啡",
       tagline: "台南巷子裡的手沖咖啡與自家烘焙",
-      hero: { eyebrow: "台南 · 咖啡店", headline: ["轉進巷子，", "慢慢喝一杯。"], lead: "" },
+      hero: { eyebrow: "台南 · 咖啡店", headline: ["轉進巷子，", "慢慢喝一杯。"], lead: "轉個彎就到了。坐下來，等一杯剛沖好的咖啡。" },
       features: {
         eyebrow: "",
         title: "這是一間怎樣的店",
         lead: "",
         list: [
-          { title: "在老屋裡", text: "店開在台南巷子裡的一間老屋，要轉進巷子才找得到。" },
-          { title: "豆子自己烘", text: "用的是自己烘的淺焙豆，一杯一杯手沖。" },
-          { title: "點心自己烤", text: "司康和肉桂捲都是店裡烤的。" },
+          { title: "在老屋裡", text: "店開在台南巷子裡的一間老屋，要轉進巷子才找得到。沒來過的話，可以慢慢找。" },
+          { title: "豆子自己烘", text: "用的是自己烘的淺焙豆，一杯一杯手沖。想知道今天是什麼豆子，直接問我們。" },
+          { title: "點心自己烤", text: "司康和肉桂捲都是店裡烤的，出爐的時候整間店都聞得到。" },
         ],
       },
       items: {
         eyebrow: "品項",
         title: "店裡賣什麼",
-        lead: "",
+        lead: "東西不多，每一樣都是自己做的。",
         list: [
-          { name: "手沖咖啡", icon: "cup", text: "自家烘的淺焙豆。", tags: [] },
-          { name: "司康", icon: "bun", text: "每天早上現烤。", tags: [] },
-          { name: "肉桂捲", icon: "swirl", text: "只有週末才有。", tags: ["週末限定"] },
+          { name: "手沖咖啡", icon: "cup", note: "自家烘的淺焙豆", text: "點了才磨豆、現沖。喜歡酸一點還是順一點，可以先跟我們說。", tags: [] },
+          { name: "司康", icon: "bun", note: "每天早上現烤", text: "早上進烤箱，出爐後就放在櫃檯上。配咖啡剛好。", tags: [] },
+          { name: "肉桂捲", icon: "swirl", text: "只有週末才烤。一層麵團、一層肉桂，捲得厚厚的。", tags: ["週末限定"] },
         ],
       },
-      story: { eyebrow: "", title: "關於我們", quote: ["一杯咖啡，", "一塊點心。"], text: "找一天，來坐一下。" },
+      story: { eyebrow: "", title: "關於我們", quote: ["一杯咖啡，", "一塊點心。"], text: "我們喜歡巷子裡的安靜，所以把店開在這裡。\n\n賣的東西不多：自己烘的豆子、自己烤的點心。想把每一樣都顧好，所以只做這些。\n\n找一天，轉進巷子，來坐一下。" },
       info: [
         { label: "所在地", value: "台南" },
         { label: "公休日", value: "每週一" },
       ],
-      contact: { title: "來店資訊", text: "" },
+      contact: { title: "來店資訊", text: "轉進巷子就到了。" },
       missing: ["地址", "營業時間", "價格"],
     },
   },
@@ -64,35 +66,35 @@ const SAMPLES = [
     match: /清潔|打掃|維修|水電|搬家|裝潢|美髮|美甲|按摩|課程|家教|顧問|設計公司|工作室|診所|攝影棚|修/,
     content: {
       template: "service",
-      palette: "navy",
+      palette: "signal",
       name: "晨光居家清潔",
       tagline: "大台北居家清潔服務",
-      hero: { eyebrow: "大台北 · 居家清潔", headline: ["把家交給我們，", "你去忙你的。"], lead: "" },
+      hero: { eyebrow: "大台北 · 居家清潔", headline: ["把家交給我們，", "你去忙你的。"], lead: "打掃這件事，交給做習慣的人。" },
       features: {
         eyebrow: "",
         title: "我們怎麼做",
         lead: "",
         list: [
-          { title: "兩人一組到府", text: "每次都是兩個人一起到你家。" },
-          { title: "工具自己帶", text: "打掃工具和清潔劑我們自己帶，你不用準備。" },
-          { title: "週一到週六可約", text: "挑你方便的那一天。" },
+          { title: "兩人一組到府", text: "每次都是兩個人一起到你家。一個人顧不到的角落，另一個人會看到。" },
+          { title: "工具自己帶", text: "打掃工具和清潔劑我們自己帶，你不用準備，也不用收。" },
+          { title: "週一到週六可約", text: "挑你方便的那一天，跟我們說一聲。" },
         ],
       },
       items: {
         eyebrow: "",
         title: "我們做這三件事",
-        lead: "",
+        lead: "不確定該選哪一項？先告訴我們家裡的狀況。",
         list: [
-          { name: "定期打掃", icon: "calendar", text: "固定時間到府，讓家裡平常就維持整齊。", tags: [] },
-          { name: "搬家前後清潔", icon: "box", text: "搬進去之前、搬走之後，把空間整個清一次。", tags: [] },
-          { name: "冷氣清洗", icon: "snow", text: "把冷氣裡積的灰塵清乾淨。", tags: [] },
+          { name: "定期打掃", icon: "calendar", note: "平常沒空整理的家", text: "固定時間到府，讓家裡平常就維持整齊，不用等到放假才一次整理。", tags: [] },
+          { name: "搬家前後清潔", icon: "box", note: "空屋的時候最好清", text: "搬進去之前、搬走之後，把空間整個清一次，從空屋的狀態開始。", tags: [] },
+          { name: "冷氣清洗", icon: "snow", note: "換季前後", text: "把冷氣裡積的灰塵清乾淨，開冷氣的時候，吹出來的風比較乾淨。", tags: [] },
         ],
       },
       story: {
         eyebrow: "",
         title: "關於晨光",
         quote: ["回到家，", "應該是", "放鬆的。"],
-        text: "打掃交給我們，你把時間留給自己和家人。",
+        text: "家裡亂的時候，人也靜不下來。可是下班回到家，誰都不想再拿起拖把。\n\n所以我們做這件事：把打掃接過去，你把時間留給自己和家人。",
       },
       info: [
         { label: "服務範圍", value: "大台北地區" },
@@ -106,7 +108,7 @@ const SAMPLES = [
     match: /插畫|作品|接案|攝影|設計師|畫|寫作|譯者|工程師|剪輯|我是/,
     content: {
       template: "portfolio",
-      palette: "ink",
+      palette: "klein",
       name: "林予安",
       tagline: "接案插畫師｜繪本、品牌插畫、包裝",
       hero: { eyebrow: "接案插畫師", headline: ["把想說的話，", "畫成一張圖。"], lead: "你好，我是林予安。" },
@@ -115,25 +117,25 @@ const SAMPLES = [
         title: "我的畫",
         lead: "",
         list: [
-          { title: "水彩和色鉛筆", text: "我習慣用這兩種材料，手繪完成。" },
-          { title: "植物和小動物", text: "這是我最喜歡畫的題材。" },
+          { title: "水彩和色鉛筆", text: "我習慣用這兩種材料，手繪完成。筆觸和暈開的顏色，會留在最後的圖裡。" },
+          { title: "植物和小動物", text: "這是我最喜歡畫的題材。路邊的草、窗台上的貓，都會讓我停下來。" },
         ],
       },
       items: {
         eyebrow: "接案項目",
         title: "可以找我畫這些",
-        lead: "",
+        lead: "還不確定要什麼樣的圖也沒關係，先聊聊。",
         list: [
-          { name: "繪本", icon: "book", text: "替故事畫出角色和每一頁的畫面。", tags: [] },
-          { name: "品牌插畫", icon: "pencil", text: "替品牌畫一套屬於自己的圖。", tags: [] },
-          { name: "包裝", icon: "gift", text: "畫在商品包裝上的插畫。", tags: [] },
+          { name: "繪本", icon: "book", text: "替故事畫出角色和每一頁的畫面。從角色長什麼樣子開始，一頁一頁畫下去。", tags: [] },
+          { name: "品牌插畫", icon: "pencil", text: "替品牌畫一套屬於自己的圖，用在不同的地方，看起來都是同一家。", tags: [] },
+          { name: "包裝", icon: "gift", text: "畫在商品包裝上的插畫，讓人拿起來的時候多看一眼。", tags: [] },
         ],
       },
       story: {
         eyebrow: "",
         title: "關於我",
         quote: [],
-        text: "一個故事、一個品牌，或一樣想好好包起來的東西，我都想把它畫出來。",
+        text: "一個故事、一個品牌，或一樣想好好包起來的東西，我都想把它畫出來。\n\n我喜歡先聽你說，再慢慢把畫面想清楚。",
       },
       info: [],
       contact: { title: "有案子想聊聊？", text: "跟我說說你的想法。" },
@@ -226,7 +228,11 @@ export async function generate(env, { prompt, contact = "", address = "", hours 
   const kept = normalize({ name: "x", hero: { headline: ["x"] }, info })?.info ?? [];
   info = [...kept.slice(0, Math.max(0, INFO_MAX - own.length)), ...own];
   const photos = defaultPhotos(template);
-  return { content: normalize({ ...content, info, missing, photos }), simulated: source !== "ai", source, ...extra };
+  // 風格與配色由客戶自己寫的那段話決定（pickStyle()：對到提示字，或那段話算出來的固定數字），不是範例或 AI 選的。
+  // AI 選的配色剛好是這個風格的才留著。
+  const look = pickStyle(template, prompt);
+  const palette = source === "ai" && STYLES[look.style].palettes.includes(content.palette) ? content.palette : look.palette;
+  return { content: normalize({ ...content, style: look.style, palette, info, missing, photos }), simulated: source !== "ai", source, ...extra };
 }
 
 export const samples = () => SAMPLES.map(({ content }) => normalize(content));

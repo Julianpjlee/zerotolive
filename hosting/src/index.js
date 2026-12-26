@@ -8,7 +8,7 @@ import { readCookie, readFlash, readForm, redirect, sameOrigin, spendFlash } fro
 import { CONTACT_MAX, EXTRA_MAX, PROMPT_MAX } from "./limits.js";
 import * as pages from "./pages.js";
 import { PHOTO_ERRORS, PHOTO_ID, photoUsage, receivePhoto, receiveRemoval, servePhoto, UPLOAD_JS } from "./photos.js";
-import { SITE_CSS } from "./site-css.js";
+import { siteCss } from "./site-css.js";
 import { createSite, liveSite, ownsSite, SLUG } from "./sites.js";
 
 const PREVIEW_PATH = /^\/_z\/preview\/([0-9a-f]{64})(?:\/photo\/([0-9a-f]{32}))?$/;
@@ -70,7 +70,12 @@ export default {
     const method = request.method === "HEAD" ? "GET" : request.method;
 
     if (pathname === "/_z/style.css") return css(STYLE + STYLE_EXTRA + STYLE_TODO + pages.STYLE_PHOTO + STYLE_EDIT);
-    if (pathname === "/_z/site.css") return css(SITE_CSS);
+    // 客戶網站的樣式一個風格一份：/_z/site-<風格>.css。網址跟著風格走，所以網站換了風格，瀏覽器不會拿快取裡舊風格的那一份。
+    const sheet = /^\/_z\/site-([a-z]+)\.css$/.exec(pathname);
+    if (sheet) {
+      const body = siteCss(sheet[1]);
+      return body === null ? pages.notFound() : css(body);
+    }
 
     if (host !== base) {
       // 只接受「名稱.BASE_DOMAIN」這一層，其餘一律當作找不到。客戶的網站只有讀取，沒有任何表單或登入。
