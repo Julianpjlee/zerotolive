@@ -22,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        folder: [website, template]
+        folder: [website, template, hosting]
     defaults:
       run:
         working-directory: ${{ matrix.folder }}

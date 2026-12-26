@@ -1,0 +1,19 @@
+{
+  // 尚未部署。database_id 要等站長建立 D1 資料庫後才有，現在只供本機使用。
+  "name": "zerotolive-hosting",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-01",
+  "observability": { "enabled": true },
+  "vars": {
+    // 客戶網站的網址是「名稱.BASE_DOMAIN」。本機用 localhost，上線時換成正式網域。
+    "BASE_DOMAIN": "localhost:8787"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "zerotolive-hosting",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ]
+}

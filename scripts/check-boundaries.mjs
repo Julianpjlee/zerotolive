@@ -1,11 +1,12 @@
-// 確認 website/ 與 template/ 完全獨立：node scripts/check-boundaries.mjs
+// 確認 website/、template/ 與 hosting/ 完全獨立：node scripts/check-boundaries.mjs
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isSynced, TARGET } from "./sync-guard.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
-const SKIP = new Set(["node_modules", ".next", "out", ".git"]);
+const SKIP = new Set(["node_modules", ".next", "out", ".git", ".wrangler", "dist"]);
+const PROJECTS = ["website", "template", "hosting"];
 // 檢查所有看起來像路徑的字串，不管用哪一種寫法引用；url() 可以不加引號，另外處理。
 const PATHS = [
   /["'`]((?:\.{1,2}|@)\/[^"'`\n]*)["'`]/g,
@@ -28,7 +29,7 @@ function* walk(directory) {
   }
 }
 
-for (const name of ["website", "template"]) {
+for (const name of PROJECTS) {
   const base = join(root, name);
   for (const file of ["package.json", "package-lock.json", "README.md", "AGENTS.md"]) {
     if (!existsSync(join(base, file))) errors.push(`${name}/ 缺少自己的 ${file}`);
@@ -53,9 +54,10 @@ for (const name of ["website", "template"]) {
     // template-source.js 是範本原始碼的純文字副本，裡面的路徑不是引用。
     if (!/\.([cm]?[jt]sx?|css|json)$/.test(file) || file === TARGET || file.endsWith("package-lock.json")) continue;
     const source = readFileSync(file, "utf8").replace(/https?:\/\/[^\s"'`)]+/g, "");
-    const other = name === "website" ? "template" : "website";
     if (PARENT_SEGMENT.test(source)) errors.push(`${relative(root, file)} 不可使用上層資料夾 ".."`);
-    if (names(other).test(source)) errors.push(`${relative(root, file)} 寫出了 ${other}/ 的路徑`);
+    for (const other of PROJECTS) {
+      if (other !== name && names(other).test(source)) errors.push(`${relative(root, file)} 寫出了 ${other}/ 的路徑`);
+    }
     for (const [, target] of PATHS.flatMap((pattern) => [...source.matchAll(pattern)])) {
       const path = target.startsWith("@/")
         ? resolve(base, target.slice(2))
@@ -68,7 +70,7 @@ for (const name of ["website", "template"]) {
 }
 
 for (const file of ["package.json", "node_modules"]) {
-  if (existsSync(join(root, file))) errors.push(`根目錄不可有 ${file}，避免兩邊共用套件`);
+  if (existsSync(join(root, file))) errors.push(`根目錄不可有 ${file}，避免共用套件`);
 }
 
 if (!isSynced()) {
@@ -79,4 +81,4 @@ if (errors.length > 0) {
   console.error(errors.map((error) => `✗ ${error}`).join("\n"));
   process.exit(1);
 }
-console.log("✓ website/ 與 template/ 彼此獨立");
+console.log("✓ website/、template/ 與 hosting/ 彼此獨立");
