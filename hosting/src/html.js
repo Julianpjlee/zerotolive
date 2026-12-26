@@ -55,3 +55,22 @@ button:hover,.button:hover{background:#065f46}
 footer{max-width:40rem;margin:0 auto;padding:2rem 1.25rem;border-top:1px solid #e4e4e7}
 footer a{color:inherit}
 `;
+
+export const STYLE_EXTRA = `
+.center{text-align:center;margin-top:1.5rem}
+.secondary,.button.secondary{background:#fff;color:#047857;border:1px solid #047857;margin-top:.75rem}
+.secondary:hover,.button.secondary:hover{background:#ecfdf5}
+.notice{margin-top:1.5rem;padding:.75rem 1rem;border-radius:.75rem;background:#ecfdf5;color:#065f46}
+.divider{margin-top:2.5rem;padding-top:1.5rem;border-top:1px solid #e4e4e7}
+.divider button{margin-top:.5rem}
+button.link{background:none;color:#71717a;font-size:.875rem;font-weight:400;text-decoration:underline;margin-top:1.5rem;padding:.5rem}
+button.link:hover{background:none;color:#18181b}
+.list{list-style:none;padding:0;margin:1.5rem 0}
+.list li{display:flex;justify-content:space-between;align-items:center;gap:1rem;padding:1rem 0;border-bottom:1px solid #e4e4e7}
+.list a{word-break:break-all}
+.chip,button.chip{display:inline-block;width:auto;margin:0;padding:.5rem 1.25rem;font-size:1rem;font-weight:600;border-radius:999px;border:1px solid #047857;background:#fff;color:#047857;text-decoration:none;white-space:nowrap}
+button.chip.primary{background:#047857;color:#fff}
+.bar{position:sticky;top:0;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:.75rem;padding:.75rem 1.25rem;background:#fffbeb;border-bottom:1px solid #fde68a}
+.bar p{margin:0}
+.actions{display:flex;gap:.5rem}
+`;
