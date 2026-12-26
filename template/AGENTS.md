@@ -15,7 +15,7 @@ Next.js 16（App Router、JavaScript）、Tailwind CSS 4、shadcn/ui、MongoDB A
 - 業務資料的 model 一律用 `lib/db/guard.js` 的 `defineModel()` 建立，放在 `lib/db/models/`。
 - 讀寫一律透過 `guard(Model, session)`，`session` 來自 `requireSession()`。
 - `list()` 一次最多 100 筆。算筆數用 `count()`，算合計用 `sum()`，需要更多資料用 `listPage()`。
-- 需要公開讀取（例如已發佈的文章）時，在 `defineModel()` 設定 `publicWhen`，再用 `publicReader(Model)` 讀取。讀取前先執行 `await connection()`（從 `next/server` 匯入），否則沒有密鑰時無法建置，內容也會停在部署當下。不要公開寫入。
+- 需要公開讀取（例如已發佈的文章）時，在 `defineModel()` 設定 `publicWhen`，再用 `publicReader(Model)` 讀取。讀取前先執行 `await connection()`（從 `next/server` 匯入），否則沒有密鑰時無法建置，內容也會停在部署當下。
 - `publicReader()` 不會回傳擁有者。需要顯示作者時，在資料中另存使用者同意公開的顯示名稱。
 - `publicReader()` 會回傳公開資料的所有欄位。不想公開的內容放在另一個沒有 `publicWhen` 的 model，不要和公開資料放在一起。
 - 不要公開寫入，唯一的例外是下一節的 `publicWriter()`。
@@ -23,17 +23,17 @@ Next.js 16（App Router、JavaScript）、Tailwind CSS 4、shadcn/ui、MongoDB A
 - 看到「索引建立失敗」的錯誤時，這個 model 的讀寫都會停止。依錯誤訊息請使用者清除重複的資料，或刪除同名的舊索引，不要移除 `unique`。替已有資料的欄位加上 `unique` 前，先確認沒有重複值。
 - 不得使用 `mongoose.model()`、`Model.collection`、`mongoose.connection.db` 或原生驅動存取業務資料，這些做法會繞過權限層。
 - 其他跨使用者或管理員功能，在 `lib/db/guard.js` 新增具名方法並補測試，不要在頁面裡繞過。
-- `user`、`session`、`account`、`verification`、`rateLimit` 由 Better Auth 管理，其他程式不得直接讀寫，也不得放寬它的設定。
-- 每個 Server Action 與 Route Handler 都要自行呼叫 `requireSession()` 並驗證輸入，不能只靠頁面擋。
+- `user`、`session`、`account`、`verification`、`rateLimit` 由 Better Auth 管理，其他程式不得直接讀寫，也不得放寬它的設定。`guard_counters` 由權限層管理，同樣不得直接讀寫。
+- 每個 Server Action 與 Route Handler 都要自行呼叫 `requireSession()` 並驗證輸入，不能只靠頁面擋。訪客送出資料的 Server Action 是例外，見下一節。
 - 例外：第三方服務的 Webhook 沒有登入者，改為先驗證簽章。驗證通過後，用事件中由自己寫入的使用者 id 呼叫 `guard(Model, { user: { id } })`；只有訂單編號時，用 `updateVerified(Model, match, data)` 更新那一筆。
 
 ## 訪客送出資料（預約、留言、聯絡表單）
 
-- 在 `defineModel()` 的第三個參數設定 `publicWrite: { fields: [...] }`，列出訪客可以填的欄位。文字欄位一定要有 `maxlength`（最多 2000），數字欄位要有 `min`、`max`。訪客不能填的欄位（例如處理狀態）不要列進去。設了 `publicWrite` 的 model 只給訪客送出用，不要再用 `guard()` 讓會員寫入。
+- 在 `defineModel()` 的第三個參數設定 `publicWrite: { fields: [...] }`，列出訪客可以填的欄位。文字欄位寫成 `{ type: String, maxlength: 數字 }`（最多 2000），數字欄位一定要有 `min`、`max`。訪客不能填的欄位（例如處理狀態）不要列進去。設了 `publicWrite` 的 model 只給訪客送出用，不要再用 `guard()` 讓會員寫入。
 - 只能用 Server Action 送出，不要用 Route Handler。Server Action 不需要 `requireSession()`，但仍要驗證輸入（日期、時段要檢查範圍），然後呼叫 `publicWriter(Model, { sender: await senderAddress() }).create(data)`（`senderAddress` 來自 `lib/sender.js`）。它只能新增，不能讀、改、刪。
 - `create()` 只傳 `fields` 列出的欄位，值只能是文字、數字、布林或日期；多的欄位或物件會拋錯，所以不要把整份表單直接傳進去。
 - `create()` 回傳 `{ ok: true }` 或 `{ ok: false, reason }`。`reason` 有 `invalid`（內容不合規則）、`duplicate`（`unique` 欄位重複，例如時段已被預約）、`sender`（同一來源送太多次）、`busy`（全站這個小時太多筆）、`full`（總筆數已滿）。每一種都要給訪客看得懂的訊息。
-- 預設上限：同一來源每小時 5 筆、全站每小時 100 筆、總共 5000 筆。可在 `publicWrite` 用 `perSenderPerHour`、`perHour`、`total` 調整。名額有限的資料（例如預約時段）要調得更緊，不要調鬆到失去保護。重複的值也會用掉一個名額。
+- 預設上限：同一來源每小時 5 筆、全站每小時 100 筆、總共 5000 筆。可在 `publicWrite` 用 `perSenderPerHour`、`perHour`、`total` 調整。預約這類名額有限的資料，把 `perSenderPerHour` 設成 1 到 2，並告訴使用者時段仍可能被亂填，所以站長頁一定要能刪除。不要調鬆到失去保護。重複的值也會用掉一個名額。
 - 訪客可填的 `unique` 欄位只能是本來就可以公開的值（例如時段）。不要把信箱或電話設成 `unique`，否則別人可以試出誰已經填過。
 - `unique` 的時段在資料刪除後才會釋出。要做「取消」時直接刪除那一筆，不要只改狀態。
 - 沒有登入就無法事先知道哪些時段已被預約，重複時回報「已被預約」即可。
@@ -41,9 +41,9 @@ Next.js 16（App Router、JavaScript）、Tailwind CSS 4、shadcn/ui、MongoDB A
 - 已登入但不是站長時，不要顯示任何資料，只顯示一句「這一頁只有站長能看。站長請確認已設定 OWNER_EMAILS 並重新部署」。修改資料的 Server Action 也要各自檢查 `isOwner(session)`。
 - 站長是信箱列在環境變數 `OWNER_EMAILS` 的會員。請使用者照這個順序做，只需要重新部署一次：先到 Vercel 專案的 Settings、Environment Variables 新增 `OWNER_EMAILS`，值填他登入 Vercel 的信箱（也就是之後註冊用的信箱，要完全相同）；再打開網站的 `/setup` 照步驟做；最後用同一個信箱註冊。沒有設定 `OWNER_EMAILS` 時沒有人讀得到，資料仍會保存。
 - 只有站長需要登入時，首頁的登入連結標示為「店家專用」之類的文字，不要放註冊連結給訪客。
-- 訪客送出的內容不會公開。要顯示給其他訪客（例如留言板）時，加一個訪客不能填的欄位當作 `publicWhen` 的條件，由站長審核後才公開；同一個 model 的所有欄位都會一起公開，不想公開的（電話、信箱）放到另一個 model。
+- 訪客送出的內容不會公開。要顯示給其他訪客（例如留言板）時，加一個訪客不能填的欄位當作 `publicWhen` 的條件，預設值必須是不公開，由站長審核後才公開；同一個 model 的所有欄位都會一起公開，不想公開的（電話、信箱）放到另一個 model。
 - 訪客填的內容一律當成純文字顯示，不要放進 `dangerouslySetInnerHTML` 或連結網址。匯出成試算表時，開頭是 `=`、`+`、`-`、`@` 的內容前面要加一個單引號。
-- 不要寄信到訪客填的信箱，否則別人可以用這個網站寄信騷擾第三者。要通知站長有新資料時，一小時最多寄一封摘要，訪客的內容只放在純文字內文，不放在標題。
+- 不要寄信到訪客填的信箱，否則別人可以用這個網站寄信騷擾第三者。預設也不寄通知信給站長，請站長登入後查看：每一筆都寄信的話，別人可以把寄信額度用完，連註冊信都寄不出去。使用者堅持要通知時，先停下來說明這一點再討論做法。
 - 已知限制：有人換很多來源時，可以把全站每小時的名額用完，其他訪客要等下一個小時。使用者在意時，先說明這一點，再討論要不要加驗證碼（屬於新增第三方服務，要先取得同意）。
 
 ## 登入

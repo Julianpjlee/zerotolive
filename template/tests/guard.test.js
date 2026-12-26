@@ -185,6 +185,11 @@ describe("訪客新增與站長信箱（不需要資料庫）", () => {
       [{ a: { type: String, maxlength: 999999 } }, { fields: ["a"] }],
       [{ a: [String] }, { fields: ["a"] }],
       [{ a: { type: mongoose.Schema.Types.Mixed } }, { fields: ["a"] }],
+      [{ a: { type: String, maxlength: "10" } }, { fields: ["a"] }],
+      [{ a: Number }, { fields: ["a"] }],
+      [{ a: { type: Number, min: 0 } }, { fields: ["a"] }],
+      [{ a: text }, { fields: ["a"], perSenderPerHour: 10, perHour: 5 }],
+      [{ a: text }, { fields: ["a"], perHour: 10_001 }],
       [{ a: text }, { fields: ["__proto__"] }],
       [{ a: text }, { fields: ["toString"] }],
       [{ a: { type: String, maxlength: 2001 } }, { fields: ["a"] }],
@@ -198,6 +203,14 @@ describe("訪客新增與站長信箱（不需要資料庫）", () => {
     for (const [definition, publicWrite] of bad) {
       assert.throws(() => defineModel("GuardTestBadWrite", definition, { publicWrite }), GuardError);
     }
+    // 預設值就符合公開條件時，訪客送出的內容會不經審核直接公開。
+    for (const shown of [{ type: Boolean, default: true }, { type: Boolean, default: () => true }]) {
+      assert.throws(
+        () => defineModel("GuardTestAutoPublish", { a: text, shown }, { publicWrite: { fields: ["a"] }, publicWhen: { shown: true } }),
+        GuardError,
+      );
+    }
+    for (const name of ["guard_counter", "guard_counters"]) assert.throws(() => defineModel(name, { a: text }), GuardError);
     assert.throws(
       () => defineModel("GuardTestPrepaid", { code: { type: String, unique: true, maxlength: 20 } }, { publicWrite: { fields: ["code"] }, verifiedKey: "code" }),
       GuardError,

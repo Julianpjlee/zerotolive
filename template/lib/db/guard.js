@@ -32,6 +32,7 @@ const PUBLIC_TEXT_MAX = 2000;
 // 訪客資料最多能占用的空間（以最壞情況估算）。免費資料庫只有 512MB，其餘留給會員與其他資料。
 const PUBLIC_BYTES_MAX = 50 * 1024 * 1024;
 const UNSAFE_KEYS = ["__proto__", "constructor", "prototype"];
+const COUNTERS = "guard_counters";
 const INDEX_RETRY = Symbol.for("guard.indexRetry");
 
 const FILTER_HOOKS = [
@@ -119,11 +120,16 @@ function publicWriteRules(definition, { fields, ...limits }, publicWhen, verifie
       throw new GuardError(`publicWrite 的欄位不存在或不可使用：${field}`);
     }
     if (type === String) {
-      if (!(spec.maxlength >= 1 && spec.maxlength <= PUBLIC_TEXT_MAX)) {
-        throw new GuardError(`訪客可填的文字欄位 ${field} 必須設定 maxlength（最多 ${PUBLIC_TEXT_MAX}）`);
+      if (!(Number.isInteger(spec.maxlength) && spec.maxlength >= 1 && spec.maxlength <= PUBLIC_TEXT_MAX)) {
+        throw new GuardError(`訪客可填的文字欄位 ${field} 必須設定 maxlength（直接寫數字，最多 ${PUBLIC_TEXT_MAX}）`);
       }
       bytes += spec.maxlength * 3; // maxlength 算的是字數，中文一個字占 3 bytes。
-    } else if ([Number, Boolean, Date].includes(type)) {
+    } else if (type === Number) {
+      if (!(Number.isFinite(spec.min) && Number.isFinite(spec.max))) {
+        throw new GuardError(`訪客可填的數字欄位 ${field} 必須設定 min 與 max（直接寫數字）`);
+      }
+      bytes += 16;
+    } else if ([Boolean, Date].includes(type)) {
       bytes += 16;
     } else {
       throw new GuardError(`訪客可填的欄位 ${field} 只能是文字、數字、布林或日期`);
@@ -137,8 +143,20 @@ function publicWriteRules(definition, { fields, ...limits }, publicWhen, verifie
   const rules = { fields: [...fields] };
   for (const [key, fallback] of Object.entries(PUBLIC_WRITE_DEFAULTS)) {
     const value = limits[key] ?? fallback;
-    if (!Number.isInteger(value) || value < 1 || value > 100_000) throw new GuardError(`publicWrite 的 ${key} 必須是 1 到 100000 的整數`);
+    const max = key === "total" ? 100_000 : 10_000;
+    if (!Number.isInteger(value) || value < 1 || value > max) throw new GuardError(`publicWrite 的 ${key} 必須是 1 到 ${max} 的整數`);
     rules[key] = value;
+  }
+  if (rules.perSenderPerHour > rules.perHour) throw new GuardError("publicWrite 的 perSenderPerHour 不能大於 perHour");
+  // 訪客剛送出的資料不能一開始就符合公開條件，否則不必站長審核就公開了。
+  if (publicWhen) {
+    const initial = (field) => {
+      const value = definition[field]?.default;
+      return typeof value === "function" ? value() : value;
+    };
+    if (Object.entries(publicWhen).every(([field, value]) => initial(field) === value)) {
+      throw new GuardError("訪客送出的資料一開始就符合 publicWhen，請把預設值改成不公開");
+    }
   }
   const unknown = Object.keys(limits).filter((key) => !Object.hasOwn(PUBLIC_WRITE_DEFAULTS, key));
   if (unknown.length > 0) throw new GuardError(`publicWrite 沒有這個設定：${unknown.join("、")}`);
@@ -156,6 +174,8 @@ function publicWriteRules(definition, { fields, ...limits }, publicWhen, verifie
  */
 export function defineModel(name, definition, { publicWhen, verifiedKey, publicWrite } = {}) {
   if (verifiedKey && !definition[verifiedKey]?.unique) throw new GuardError(`${verifiedKey} 必須設定 unique: true`);
+  // 這個集合是權限層自己的計數器，業務資料不能放進去。
+  if ([name, mongoose.pluralize()?.(name)].includes(COUNTERS)) throw new GuardError(`model 不能取名為 ${name}`);
   const writeRules = publicWrite && publicWriteRules(definition, publicWrite, publicWhen, verifiedKey);
   if (mongoose.models[name] && process.env.NODE_ENV === "production") return mongoose.models[name];
 
@@ -439,7 +459,6 @@ function senderGroup(sender) {
 
 // 權限層自己的計數器，只記「這個小時用了幾個名額」，不是業務資料。
 // 兩小時後由資料庫自動清除，所以來源的雜湊不會長期保存。
-const COUNTERS = "guard_counters";
 let countersReady;
 async function counterCollection() {
   const collection = mongoose.connection.collection(COUNTERS);
@@ -486,7 +505,7 @@ export function publicWriter(Model, { sender } = {}) {
 
       await ready(Model);
       return scopeStorage.run(scope, async () => {
-        // 1. 先檢查內容。不合規則的不占名額，也不碰資料庫。
+        // 1. 先檢查內容。不合規則的不占名額，也不寫入資料庫。
         const doc = new Model({ ...fields, ...scope });
         try {
           await doc.validate();
@@ -506,7 +525,7 @@ export function publicWriter(Model, { sender } = {}) {
           );
           return counter.n;
         };
-        // 全站已滿時不再替新的來源建立計數器，計數器的數量因此有上限。
+        // 全站已滿時不再替新的來源建立計數器，計數器的數量大約不超過 perHour 加上同時送出的請求數。
         const used = await counters.findOne({ _id: `${prefix}|all` });
         if ((used?.n ?? 0) >= rules.perHour) return { ok: false, reason: "busy" };
         if ((await take(`${prefix}|from|${senderKey}`)) > rules.perSenderPerHour) return { ok: false, reason: "sender" };
