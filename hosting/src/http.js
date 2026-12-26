@@ -1,22 +1,46 @@
 import { BODY_MAX } from "./limits.js";
 
-// 只收一般表單，而且先看大小再讀，避免被超大的內容拖垮。
+// 只收一般表單。大小不能只看 Content-Length：分段上傳（chunked）沒有這個標頭，
+// 所以沒寫清楚長度的一律不收，讀的時候也自己數，超過就中斷，不會把整份內容收進記憶體。
 export async function readForm(request) {
   if (!/^application\/x-www-form-urlencoded\b/i.test(request.headers.get("content-type") ?? "")) return null;
-  if (Number(request.headers.get("content-length") ?? 0) > BODY_MAX) return null;
-  const buffer = await request.arrayBuffer();
-  if (buffer.byteLength > BODY_MAX) return null;
-  return new URLSearchParams(new TextDecoder().decode(buffer));
+  const declared = request.headers.get("content-length") ?? "";
+  if (!/^\d{1,9}$/.test(declared) || Number(declared) > BODY_MAX) return null;
+  if (!request.body) return new URLSearchParams();
+
+  const reader = request.body.getReader();
+  const chunks = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > BODY_MAX) {
+      await reader.cancel().catch(() => {});
+      return null;
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new URLSearchParams(new TextDecoder().decode(bytes));
 }
 
-// 表單只接受從這個網站自己送出。頁面設了 no-referrer，瀏覽器送來的 Origin 會是 null，
-// 所以主要看瀏覽器自己填、網頁改不了的 Sec-Fetch-Site。客戶的網站和這裡同屬一個網域，
-// 所以 same-site 也不行，一定要 same-origin。
+// 表單只接受從這個網站自己送出，沒辦法確認來源的一律拒絕：
+// - 有 Sec-Fetch-Site（瀏覽器自己填、網頁改不了）時必須是 same-origin。客戶的網站和這裡同屬一個網域，
+//   所以 same-site 不行；none 是使用者直接開網址，送表單不會出現，也不收。
+// - 有 Origin 時必須和這個網站完全一樣，「null」不收。
+// - 兩個都沒有也不收。
 export function sameOrigin(request, home) {
   const from = request.headers.get("sec-fetch-site");
   const origin = request.headers.get("origin");
-  if (from && from !== "same-origin" && from !== "none") return false;
-  return !origin || origin === "null" || origin === home;
+  if (from === null && origin === null) return false;
+  if (from !== null && from !== "same-origin") return false;
+  return origin === null || origin === home;
 }
 
 export function readCookie(request, name) {

@@ -9,25 +9,40 @@ export const TEMPLATES = {
   portfolio: { label: "個人作品", palettes: ["ink", "plum"] },
 };
 
-// 去掉控制字元與看不見的排版字元，避免用來偽裝內容。
+// 去掉控制字元與看不見的字元，避免用來偽裝內容或把版面撐壞：
+// - 控制字元（含 C1）、落單的代理字元。
+// - 所有格式字元（\p{Cf}：零寬字元、方向控制、軟連字號、標籤字元……）。表情符號裡的 ZWJ 也會被拿掉，可以接受。
+// - 看起來是空白、卻不算空白的韓文填充字元，以及 U+E0000–U+E0FFF 整段。
+// - 疊在同一個字上的組合符號最多留兩個。
+// 先把原始字串切到 max*4 個 UTF-16 單位再處理，超長的輸入也不會花力氣；最後依「字」裁切，不會切壞一個字。
+const INVISIBLE = /[\p{Cf}\p{Cs}\u115f\u1160\u3164\uffa0\u{e0000}-\u{e0fff}]/gu;
+
 function text(value, max, { multiline = false } = {}) {
   if (typeof value !== "string") return "";
   const cleaned = value
+    .slice(0, max * 4)
+    .replace(INVISIBLE, "")
     .normalize("NFC")
-    .replace(/\r\n?/g, "\n")
-    .replace(multiline ? /[\u0000-\u0009\u000b-\u001f\u007f]/g : /[\u0000-\u001f\u007f]/g, " ")
-    .replace(/[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, "");
-  const tidy = multiline ? cleaned.replace(/\n{3,}/g, "\n\n").trim() : cleaned.replace(/\s+/g, " ").trim();
-  return [...tidy].slice(0, max).join("");
+    .replace(/\r\n?|[\u2028\u2029]/g, "\n")
+    .replace(multiline ? /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g : /[\u0000-\u001f\u007f-\u009f]/g, " ")
+    .replace(INVISIBLE, "")
+    .replace(/(\p{M}{2})\p{M}+/gu, "$1");
+  const tidy = multiline
+    ? cleaned.replace(/[^\S\n]+/g, " ").replace(/ ?\n ?/g, "\n").replace(/\n{3,}/g, "\n\n").trim()
+    : cleaned.replace(/\s+/g, " ").trim();
+  return [...tidy].slice(0, max).join("").trim();
 }
 
+// 先把陣列切到上限再逐項處理，超長的陣列不會整個跑一遍。
 const list = (value, max, map) => (Array.isArray(value) ? value.slice(0, max).map(map).filter(Boolean) : []);
 const object = (value) => (value && typeof value === "object" && !Array.isArray(value) ? value : {});
+// 只能從清單裡選，而且一定要是字串：陣列、物件會被當成字串比對，不可以放行。
+const pick = (value, allowed, fallback) => (typeof value === "string" && allowed.includes(value) ? value : fallback);
 
 // 回傳整理過的內容；缺少必要內容（名稱、主標題）時回傳 null。
 export function normalize(raw) {
   const input = object(raw);
-  const template = Object.hasOwn(TEMPLATES, input.template) ? input.template : "service";
+  const template = pick(input.template, Object.keys(TEMPLATES), "service");
   const palettes = TEMPLATES[template].palettes;
   const hero = object(input.hero);
   const features = object(input.features);
@@ -37,7 +52,7 @@ export function normalize(raw) {
 
   const content = {
     template,
-    palette: palettes.includes(input.palette) ? input.palette : palettes[0],
+    palette: pick(input.palette, palettes, palettes[0]),
     name: text(input.name, 24),
     tagline: text(input.tagline, 40),
     hero: { eyebrow: text(hero.eyebrow, 30), // 主標題由寫的人決定在哪裡換行（最多三行），中文自動換行常常斷在奇怪的地方。
@@ -58,7 +73,7 @@ export function normalize(raw) {
       list: list(items.list, 6, (item) => {
         const entry = {
           name: text(object(item).name, 16),
-          icon: ICONS.includes(object(item).icon) ? object(item).icon : "",
+          icon: pick(object(item).icon, ICONS, ""),
           note: text(object(item).note, 28),
           text: text(object(item).text, 80),
           tags: list(object(item).tags, 3, (tag) => text(tag, 8)),

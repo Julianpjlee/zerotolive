@@ -7,17 +7,24 @@ export function escape(value) {
 
 // 字體用 Google Fonts 的思源宋體（中文字體太大，無法自己放）；除此之外不載入任何外部資源，也不允許腳本。
 const FONTS = "https://fonts.googleapis.com/css2?family=Noto+Serif+TC:wght@700;900&display=swap";
+const POLICY =
+  "default-src 'none'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
 const HEADERS = {
   "content-type": "text/html; charset=utf-8",
-  "content-security-policy":
-    "default-src 'none'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+  "content-security-policy": POLICY,
   "x-content-type-options": "nosniff",
   "referrer-policy": "no-referrer",
   "cache-control": "no-store",
 };
 
-// title 與 body 由呼叫端負責 escape。site 為 true 時是客戶的網站，會多載入字體與網站樣式。
-export function page({ title, description = "", body, status = 200, site = false }) {
+// title、description、head 與 body 由呼叫端負責 escape。
+// site：客戶的網站，載入網站樣式與自己網域下的小圖示（所以多開 img-src 'self'）。fonts：要不要載入思源宋體。
+// form：後台自己的頁面（表單、完成頁）。這些頁面送出表單時要帶真正的 Origin，所以 Referrer-Policy 是 same-origin；
+// 客戶的網站維持 no-referrer。
+export function page({ title, description = "", head = "", body, status = 200, site = false, fonts = false, form = false }) {
+  const styles = site
+    ? `${fonts ? `<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>\n<link rel="stylesheet" href="${FONTS}">\n` : ""}<link rel="stylesheet" href="/_z/site.css">\n<link rel="icon" href="/_z/icon.svg" type="image/svg+xml">`
+    : `<link rel="stylesheet" href="/_z/style.css">`;
   const html = `<!doctype html>
 <html lang="zh-Hant">
 <head>
@@ -25,13 +32,17 @@ export function page({ title, description = "", body, status = 200, site = false
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${title}</title>
 ${description ? `<meta name="description" content="${description}">` : ""}
-${site ? `<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>\n<link rel="stylesheet" href="${FONTS}">\n<link rel="stylesheet" href="/_z/site.css">` : `<link rel="stylesheet" href="/_z/style.css">`}
+${head}
+${styles}
 </head>
 <body>
 ${body}
 </body>
 </html>`;
-  return new Response(html, { status, headers: HEADERS });
+  const headers = { ...HEADERS };
+  if (site) headers["content-security-policy"] = `${POLICY}; img-src 'self'`;
+  if (form) headers["referrer-policy"] = "same-origin";
+  return new Response(html, { status, headers });
 }
 
 export const STYLE = `
@@ -77,4 +88,12 @@ export const STYLE_TODO = `
 .todo h2{font-size:1.125rem;margin:0 0 .25rem}
 .todo ul{margin:.75rem 0 0;padding-left:1.25rem}
 .todo li{margin:.25rem 0}
+.todo .later{margin:1rem 0 0}
+.note{margin:.75rem 0 1.25rem;padding:.625rem .875rem;border-radius:.5rem;background:#f4f4f5;color:#52525b}
+details{margin-top:1.75rem;border:1px solid #e4e4e7;border-radius:.75rem;padding:0 1rem}
+summary{padding:.875rem 0;font-weight:600;cursor:pointer}
+summary:focus-visible{outline:3px solid #a7f3d0;outline-offset:2px;border-radius:.25rem}
+details label{margin-top:.5rem}
+details label+input{margin-bottom:1rem}
+details .hint{margin:0 0 .75rem}
 `;

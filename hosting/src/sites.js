@@ -37,6 +37,13 @@ export async function createSite(env, content) {
   return null;
 }
 
+// 這個瀏覽器是不是建立這個網站的那一個：Cookie 裡的密鑰雜湊後要和資料庫裡的一樣。
+export async function ownsSite(env, slug, secret) {
+  if (!/^[0-9a-f]{64}$/.test(secret)) return false;
+  const row = await env.DB.prepare("SELECT claim_hash FROM sites WHERE slug = ?").bind(slug).first();
+  return Boolean(row?.claim_hash) && row.claim_hash === (await hash(secret));
+}
+
 // 讀出目前公開的內容。讀出來再整理一次，資料庫裡即使有舊格式或壞資料也不會直接上畫面。
 export async function liveSite(env, slug) {
   const row = await env.DB.prepare(
